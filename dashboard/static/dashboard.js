@@ -644,6 +644,7 @@ function render(d) {
   setText('g-snr', gps.best_snr || '\u2014');
   setText('g-hdop', gps.hdop != null ? gps.hdop.toFixed(2) : '\u2014');
   setText('g-pdop', gps.pdop != null ? gps.pdop.toFixed(2) : '\u2014');
+  setText('g-pos', positionText(gps, d.redacted));
   setText('g-alt', gps.alt != null ? gps.alt.toFixed(1) + ' m' : '\u2014');
 
   // Durations are worked out against the server's clock (s.epoch), so a wrong
@@ -1301,6 +1302,17 @@ document.querySelectorAll('.chart-box').forEach(box => {
 // ============================================================================
 // Signal bars: one per satellite, sorted by number, height for signal strength.
 // ============================================================================
+// The antenna's position, to 5 decimals (about a metre). Public viewers get
+// no coordinates from the server (redact() in chrony_dashboard.py), so say so
+// rather than show a dash that looks like a missing fix.
+function positionText(gps, redacted) {
+  if (redacted) return 'Hidden for public viewers';
+  if (!gps || !gps.has_fix || gps.lat == null || gps.lon == null) return '\u2014';
+  const lat = `${Math.abs(gps.lat).toFixed(5)}\u00B0 ${gps.lat < 0 ? 'S' : 'N'}`;
+  const lon = `${Math.abs(gps.lon).toFixed(5)}\u00B0 ${gps.lon < 0 ? 'W' : 'E'}`;
+  return `${lat}, ${lon}`;
+}
+
 function satBarsHtml(satellites) {
   if (!satellites || satellites.length === 0) return '<div class="empty">no satellites listed</div>';
   return satellites.slice().sort((a, b) => (a.prn || 0) - (b.prn || 0)).map(s => {
@@ -1557,6 +1569,7 @@ const GLOSSARY = {
   'Best SNR (dB-Hz)': 'Signal-to-noise ratio of the strongest satellite signal. Higher is better. Values above 40 dB-Hz indicate excellent reception.',
   'HDOP': 'Horizontal Dilution of Precision. A geometric quality factor for the horizontal position fix. Lower is better: <1 is ideal, 1-2 is excellent, 2-5 is good, >5 is poor.',
   'PDOP': 'Position Dilution of Precision. Combines horizontal and vertical geometry. Lower means the satellites are well-distributed for an accurate 3D fix.',
+  'Position': 'Where the antenna is, as the GPS works it out (latitude, longitude). Shown only to viewers on the local network, so the public page does not give away where the server is.',
   'Altitude': 'Height above mean sea level as the GPS reports it. Less accurate than the horizontal position because of the satellites\' geometry.',
   'Time Since Lock': 'How long the receiver has held a fix without a break, as tracked by this dashboard (checked every 10 seconds). A leading ">" means the fix was already there when the dashboard started, so the true figure is longer.',
 

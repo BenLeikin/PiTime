@@ -79,13 +79,43 @@ fi
 #    - Dynamic model 2, "stationary": the antenna does not move, which steadies
 #      the receiver's timing.
 GPS_BAUD="${GPS_BAUD:-115200}"
+GPS_PATH="${GPSD_DEVICE##*:}"
+
+# gpsd has recognised the receiver once its device report names a driver.
+gps_recognised() {
+  timeout 5 gpspipe -w -n 6 2>/dev/null \
+    | grep -q "\"path\":\"$GPS_PATH\"[^}]*\"driver\""
+}
+
+# After a reboot gpsd sometimes fails to find the receiver's speed (it was
+# seen stuck at 9600 while the GPS sent at 115200), and then nothing below
+# can reach the GPS. Wait up to a minute for it; if it still has not found
+# it, restart gpsd, which starts the speed search again. Two tries.
+wait_for_gps() {
+  local attempt _
+  for attempt in 1 2 3; do
+    for _ in $(seq 1 12); do
+      gps_recognised && return 0
+      sleep 5
+    done
+    [ "$attempt" -lt 3 ] || break
+    log "gpsd has not recognised the GPS after a minute: restarting gpsd"
+    systemctl restart gpsd.service
+  done
+  return 1
+}
+
 if command -v ubxtool >/dev/null; then
-  for _ in $(seq 1 30); do
+  if ! wait_for_gps; then
+    log "gpsd never recognised the GPS on $GPS_PATH (wiring, or the GPS's speed?)"
+    exit 1
+  fi
+  for _ in $(seq 1 5); do
     if timeout 8 ubxtool -p MODEL,2 "$GPSD_DEVICE" 2>/dev/null | grep -q "ACK-ACK"; then
       log "GPS dynamic model: stationary"
       if timeout 8 ubxtool -p CFG-PRT,1 "$GPSD_DEVICE" 2>/dev/null | grep -q "baudRate $GPS_BAUD\b"; then
         log "GPS serial speed: $GPS_BAUD (already)"
-      elif gpsctl -s "$GPS_BAUD" "${GPSD_DEVICE##*:}" >/dev/null 2>&1; then
+      elif gpsctl -s "$GPS_BAUD" "$GPS_PATH" >/dev/null 2>&1; then
         log "GPS serial speed: set to $GPS_BAUD"
       else
         log "GPS serial speed: could not set $GPS_BAUD"
@@ -95,6 +125,6 @@ if command -v ubxtool >/dev/null; then
     fi
     sleep 2
   done
-  log "GPS did not acknowledge the stationary model (is gpsd running?)"
+  log "GPS did not acknowledge the stationary model"
   exit 1
 fi

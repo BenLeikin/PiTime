@@ -319,9 +319,10 @@ disk every 10 minutes to spare the SD card.
 
 On my Pi this roughly halved the spread of PPS offsets.
 
-The crystal's frequency follows temperature (about -0.2 ppm per degree C
-here). `chrony.conf` logs the CPU temperature next to the frequency, and
-after a few days:
+The crystal's frequency follows temperature (-0.14 ppm per degree C on my
+Pi, which explained 99% of its frequency changes). `chrony.conf` logs the CPU
+temperature next to the frequency and applies the fitted compensation. To fit
+your own Pi, set the `tempcomp` coefficients to `0 0 0 0` for a few days, then:
 
 ```bash
 tools/fit_tempcomp.py --host timeserver

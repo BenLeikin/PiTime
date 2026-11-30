@@ -235,6 +235,19 @@ test('render shows faults, lost fixes and the public-viewer note', () => {
   assert.strictEqual(elements['status-issues'].textContent, 'No synced source');
   assert.match(elements['g-fix-age'].textContent, /^no fix for 5m/);   // epoch 1100 - 800
   assert.strictEqual(elements['clients-note'].hidden, false);
+  assert.strictEqual(elements['g-pos'].textContent, 'Hidden for public viewers');
+});
+
+test('position: hemispheres, no fix, and hidden from public viewers', () => {
+  const { page } = loadPage();
+  assert.strictEqual(page.positionText({ has_fix: true, lat: 37.4219999, lon: -122.0840575 }, false),
+                     '37.42200\u00B0 N, 122.08406\u00B0 W');
+  assert.strictEqual(page.positionText({ has_fix: true, lat: -33.8688, lon: 151.2093 }, false),
+                     '33.86880\u00B0 S, 151.20930\u00B0 E');
+  assert.strictEqual(page.positionText({ has_fix: false, lat: 37.4, lon: -122.1 }, false), '\u2014');
+  assert.strictEqual(page.positionText({ has_fix: true, lat: null, lon: null }, false), '\u2014');
+  assert.strictEqual(page.positionText({ has_fix: true, lat: 37.4, lon: -122.1 }, true),
+                     'Hidden for public viewers');
 });
 
 test('time since lock counts from the server record', () => {

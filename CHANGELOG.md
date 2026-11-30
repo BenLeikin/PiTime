@@ -2,6 +2,17 @@
 
 Notable changes to this project. Versions follow [semantic versioning](https://semver.org/): the major number changes when an upgrade needs action on an existing install.
 
+## [2.5.0] - 2026-11-30
+
+### Added
+
+- **Temperature compensation is on.** Four days of logs showed the Pi's crystal running 0.141 ppm slower per degree C, which explained 99% of its frequency changes. chrony now corrects for the CPU temperature every 30 s, so the PPS loop no longer chases the board warming and cooling: the frequency spread it has to follow drops from 0.54 to 0.05 ppm, and holdover after losing GPS drifts less.
+- **Position** is back in the GPS Subsystem card, in degrees with N/S and E/W, for viewers on the local network. Public viewers see "Hidden for public viewers": the server still never sends them the coordinates.
+
+### Fixed
+
+- After a reboot gpsd sometimes failed to find the GPS's serial speed (stuck at 9600 while the GPS sent at 115200), and the boot-time tuning then gave up, leaving NMEA unreachable and the server on internet time. The tuning now waits for gpsd to recognise the GPS and restarts gpsd (up to twice) if it has not after a minute, before setting the stationary model and the speed.
+
 ## [2.4.1] - 2026-11-26
 
 ### Added

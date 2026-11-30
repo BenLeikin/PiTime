@@ -5,6 +5,8 @@ Wants=gpsd.socket
 
 [Service]
 Type=oneshot
+# Waiting for gpsd to find the GPS can take a few minutes after a reboot.
+TimeoutStartSec=6min
 ExecStart=/usr/local/sbin/timeserver-tune
 RemainAfterExit=yes
 
