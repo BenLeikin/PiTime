@@ -224,6 +224,18 @@ header::after {
   font-size: 0.75em;
   font-weight: 500;
 }
+/* Decimals of the clock. Bright: places this screen really shows right,
+   limited by the round trip to the server. Dim: places the server's clock is
+   good to but that pass too fast for a network or a screen. */
+.local-time-block .lt-dim { opacity: 0.45; }
+.local-time-block .lt-fine {
+  color: var(--amber);
+  font-size: 0.5em;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  margin-left: 0.25em;
+  white-space: pre;
+}
 .local-time-block .lt-date {
   font-family: var(--mono);
   font-size: 0.7rem;

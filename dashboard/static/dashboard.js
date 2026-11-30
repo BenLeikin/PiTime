@@ -542,14 +542,61 @@ function _ltGetAbbrev(d) {
   if (!name) name = SERVER_TZ.split('/').pop().replace(/_/g, ' ');
   document.getElementById('lt-name').textContent = name;
 })();
+// How many decimals of a second a clock good to +/- `seconds` justifies: the
+// last one shown is the first whose place is at least that big. +/-85 ns
+// gives 7 (the 100 ns place), +/-2 ms gives 2. `fallback` when unknown.
+function decimalsFor(seconds, fallback) {
+  if (typeof seconds !== 'number' || !(seconds > 0)) return fallback;
+  return Math.max(0, Math.min(9, Math.floor(-Math.log10(seconds) + 1e-9)));
+}
+
+// The clock's decimals, split by what they are worth. `ms` is the server
+// time's milliseconds; `shown` decimals are justified by how tightly the
+// server holds its clock (clockSpread) and `known` of those by this browser's
+// round trip to the server.
+// Places past the milliseconds change faster than a browser can measure, so
+// they come from `spin` (a function giving a digit) purely for show.
+function clockDecimals(ms, shown, known, spin) {
+  const digits = String(ms).padStart(3, '0');
+  const coarse = Math.min(3, shown);
+  const bright = Math.min(known, coarse);
+  let fine = '';
+  for (let i = 3; i < shown; i++) {
+    if (i > 3 && i % 3 === 0) fine += '\u2009';
+    fine += spin();
+  }
+  return { bright: coarse ? '.' + digits.slice(0, bright) : '',
+           dim: digits.slice(bright, coarse), fine };
+}
+
+// How tightly the server's clock is held to the source it follows: the
+// spread (standard deviation, seconds) of that source's recent readings, or
+// null while it follows none. For the GPS pulse this is tens of nanoseconds.
+function clockSpread(sources, sourcestats) {
+  const synced = (sources || []).find(src => displayState(src) === 'synced');
+  const stats = synced && (sourcestats || []).find(r => r.name === synced.name);
+  return stats && typeof stats.std_dev_s === 'number' ? stats.std_dev_s : null;
+}
+
+// Set from each status snapshot: clockSpread() of it.
+let clockSpreadS = null;
+const _ltMsDim = document.getElementById('lt-ms-dim');
+const _ltFine = document.getElementById('lt-fine');
+const spinDigit = () => Math.floor(Math.random() * 10);
+
 function updateHeaderClock() {
   const now = serverNow();
   // toLocaleTimeString with fractionalSecondDigits respects the timezone correctly,
   // and we render hh:mm:ss separately from ms to keep the ms in its own color.
   const hms = _ltHmsFmt.format(now).replace(/^24/, '00'); // normalize midnight
-  const ms = String(now.getMilliseconds()).padStart(3, '0');
   if (_ltHms.textContent !== hms) _ltHms.textContent = hms;
-  _ltMs.textContent = '.' + ms;
+  // With "reduce motion" set, no spinning digits past the milliseconds.
+  const shown = Math.min(decimalsFor(clockSpreadS, 3), REDUCED_MOTION ? 3 : 9);
+  const known = timeSync.uncertaintyMs == null ? 0 : decimalsFor(timeSync.uncertaintyMs / 1000, 0);
+  const parts = clockDecimals(now.getMilliseconds(), shown, known, spinDigit);
+  _ltMs.textContent = parts.bright;
+  _ltMsDim.textContent = parts.dim;
+  _ltFine.textContent = parts.fine;
   // Date and zone change infrequently. Update them once a second is plenty.
   if (!window._ltLastSec || window._ltLastSec !== hms) {
     window._ltLastSec = hms;
@@ -666,6 +713,8 @@ function render(d) {
   setText('h-stratum', t.stratum);
   const bound = d.sync && typeof d.sync.error_bound_s === 'number' ? d.sync.error_bound_s : null;
   setText('sum-bound', bound != null ? '\u00b1' + formatSecondsAsHuman(bound) : '\u2014');
+  // The header clock shows decimals down to this.
+  clockSpreadS = clockSpread(sources, sourcestats);
   updateTabStatus(health.status, s.hostname);
   setText('h-leap', 'Leap ' + t.leap_status);
   setText('h-freq', t.freq_error);
@@ -1561,7 +1610,7 @@ const GLOSSARY = {
   'Skew': 'How uncertain chrony\'s estimate of the crystal\'s rate error is, in ppm. Small means chrony knows the rate well; it grows after a restart or when the reference changes.',
   'Data Collected': 'When the server collected the data shown on this page (UTC). It refreshes every few seconds.',
 
-  'Server time': 'The server\'s own clock, measured from your browser: a few quick requests, keeping the one with the shortest round trip, as an NTP client would. The line below compares it with your device\'s clock.',
+  'Server time': 'The server\'s own clock, measured from your browser: a few quick requests, keeping the one with the shortest round trip, as an NTP client would. The decimals go as far as the server holds its clock to the GPS pulse: the spread of its recent pulse readings, usually tens of nanoseconds. (The guaranteed error bound in the tile below is wider; it allows for the worst case between readings.) The bright ones are what your screen really shows right, which your connection limits to a few milliseconds; the faded ones are places the server keeps but that pass too fast for a network or a screen, so they only spin for show. The line below compares the server with your device\'s clock.',
 
   // GPS Subsystem
   'Fix Mode': '3D means latitude, longitude, and altitude are all being computed. 2D means altitude is unavailable. No Fix means the receiver cannot solve a position.',

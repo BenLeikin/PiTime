@@ -238,6 +238,40 @@ test('render shows faults, lost fixes and the public-viewer note', () => {
   assert.strictEqual(elements['g-pos'].textContent, 'Hidden for public viewers');
 });
 
+test('clock decimals go as far as the error bound, bright as far as the round trip', () => {
+  const { page } = loadPage();
+  assert.strictEqual(page.decimalsFor(85e-9, 3), 7);     // +/-85 ns: the 100 ns place
+  assert.strictEqual(page.decimalsFor(100e-9, 3), 7);
+  assert.strictEqual(page.decimalsFor(250e-9, 3), 6);    // +/-250 ns: microseconds
+  assert.strictEqual(page.decimalsFor(2e-3, 3), 2);
+  assert.strictEqual(page.decimalsFor(0.5, 3), 0);
+  assert.strictEqual(page.decimalsFor(5, 3), 0);
+  assert.strictEqual(page.decimalsFor(1e-12, 3), 9);     // never past nanoseconds
+  assert.strictEqual(page.decimalsFor(null, 3), 3);      // unknown: as before
+  assert.strictEqual(page.decimalsFor(0, 3), 3);
+
+  let n = 0;
+  const spin = () => (n++ % 10);
+  // Server good to 100 ns, browser within 2 ms: 2 bright, 1 dim, 4 spinning.
+  assert.deepStrictEqual({ ...page.clockDecimals(47, 7, 2, spin) },
+                         { bright: '.04', dim: '7', fine: '012\u20093' });
+  n = 0;
+  assert.deepStrictEqual({ ...page.clockDecimals(347, 9, 3, spin) },
+                         { bright: '.347', dim: '', fine: '012\u2009345' });
+  // The spread comes from the source the server follows, and only while it answers.
+  const pps = { state: 'synced', name: 'PPS', reach: '377' };
+  const stats = [{ name: 'NMEA', std_dev_s: 1.2e-3 }, { name: 'PPS', std_dev_s: 5.2e-8 }];
+  assert.strictEqual(page.clockSpread([{ state: 'unusable', name: 'NMEA', reach: '377' }, pps], stats), 5.2e-8);
+  assert.strictEqual(page.decimalsFor(page.clockSpread([pps], stats), 3), 7);
+  assert.strictEqual(page.clockSpread([{ ...pps, reach: '0' }], stats), null);
+  assert.strictEqual(page.clockSpread([pps], [{ name: 'PPS', std_dev: '52ns' }]), null);
+  assert.strictEqual(page.clockSpread([], []), null);
+  // Before the first sync nothing is known; a coarse server shows fewer places.
+  assert.deepStrictEqual({ ...page.clockDecimals(347, 3, 0, spin) }, { bright: '.', dim: '347', fine: '' });
+  assert.deepStrictEqual({ ...page.clockDecimals(347, 2, 3, spin) }, { bright: '.34', dim: '', fine: '' });
+  assert.deepStrictEqual({ ...page.clockDecimals(347, 0, 3, spin) }, { bright: '', dim: '', fine: '' });
+});
+
 test('position: hemispheres, no fix, and hidden from public viewers', () => {
   const { page } = loadPage();
   assert.strictEqual(page.positionText({ has_fix: true, lat: 37.4219999, lon: -122.0840575 }, false),

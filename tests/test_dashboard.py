@@ -225,6 +225,8 @@ class ChronycParserTests(unittest.TestCase):
         self.assertEqual(stats[1]["freq_skew"], "3.784")
         self.assertEqual(stats[2]["freq"], "+0.163")
         self.assertEqual(stats[0]["std_dev"], "4000ms")
+        # The number itself, for the page's clock decimals.
+        self.assertAlmostEqual(stats[1]["std_dev_s"], 2.260e-3, places=6)
 
     def test_clients_uses_ntp_last_column(self):
         with mock.patch.object(cd, "run", fake_run({"clients": CLIENTS_CSV})):

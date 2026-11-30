@@ -442,6 +442,7 @@ def parse_sourcestats():
             "freq_skew": f"{skew:.3f}" if skew is not None else "—",
             "offset":    fmt_seconds(safe_float(row[6])),
             "std_dev":   fmt_seconds(safe_float(row[7]), signed=False),
+            "std_dev_s": safe_float(row[7]),
         })
     return stats
 
