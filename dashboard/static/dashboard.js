@@ -1610,7 +1610,6 @@ const GLOSSARY = {
   'Skew': 'How uncertain chrony\'s estimate of the crystal\'s rate error is, in ppm. Small means chrony knows the rate well; it grows after a restart or when the reference changes.',
   'Data Collected': 'When the server collected the data shown on this page (UTC). It refreshes every few seconds.',
 
-  'Server time': 'The server\'s own clock, measured from your browser: a few quick requests, keeping the one with the shortest round trip, as an NTP client would. The decimals go as far as the server holds its clock to the GPS pulse: the spread of its recent pulse readings, usually tens of nanoseconds. (The guaranteed error bound in the tile below is wider; it allows for the worst case between readings.) The bright ones are what your screen really shows right, which your connection limits to a few milliseconds; the faded ones are places the server keeps but that pass too fast for a network or a screen, so they only spin for show. The line below compares the server with your device\'s clock.',
 
   // GPS Subsystem
   'Fix Mode': '3D means latitude, longitude, and altitude are all being computed. 2D means altitude is unavailable. No Fix means the receiver cannot solve a position.',
