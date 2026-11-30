@@ -214,15 +214,23 @@ if [[ $WITH_CONFIGS -eq 1 ]]; then
     log "Restarting gpsd"
     systemctl restart gpsd.socket gpsd.service 2>/dev/null || systemctl restart gpsd
   fi
+  # The tuning sets the GPS's pulse rate to the one in chrony.conf. chrony must
+  # not be running with the old rate while the GPS sends at the new one: with
+  # more pulses a second than it expects, it takes one of the extra pulses for
+  # the top of the second. So chrony is stopped across the change.
   if [[ $RESTART_CHRONY -eq 1 ]]; then
-    log "Restarting chrony"
-    systemctl restart chrony
+    log "Stopping chrony while the GPS is set up for the new config"
+    systemctl stop chrony
   fi
   log "Applying low-jitter tuning"
   # After gpsd's restart above, so the GPS mode is sent to the running gpsd.
   systemctl restart timeserver-tune.service \
     || echo "    WARNING: tuning did not fully apply (journalctl -u timeserver-tune)"
-  journalctl -u timeserver-tune.service -n 4 --no-pager -o cat | sed 's/^/    /'
+  journalctl -u timeserver-tune.service -n 5 --no-pager -o cat | sed 's/^/    /'
+  if [[ $RESTART_CHRONY -eq 1 ]]; then
+    log "Starting chrony"
+    systemctl start chrony
+  fi
 fi
 
 log "Restarting $UNIT"

@@ -36,6 +36,85 @@ other_cpus() {
 }
 OTHER_CPUS="${OTHER_CPUS:-$(other_cpus)}"
 
+# GPS pulse rate (step 3 below explains why). Defined up here so the tests
+# can load these functions without running the steps.
+CHRONY_CONF="${CHRONY_CONF:-/etc/chrony/chrony.conf}"
+
+# Pulses a second chrony is configured for: GPS_PPS_HZ, else "rate N" on
+# chrony.conf's PPS refclock line, else 1.
+pps_rate_wanted() {
+  local rate
+  rate="$(awk '$1 == "refclock" && $2 == "PPS" {
+                 for (i = 3; i < NF; i++) if ($i == "rate") { print $(i + 1); exit }
+               }' "$CHRONY_CONF" 2>/dev/null)"
+  echo "${GPS_PPS_HZ:-${rate:-1}}"
+}
+
+# One named number from ubxtool's CFG-TP5 report ("flags" is printed as xf7).
+tp5_field() {
+  local value
+  value="$(grep -o "\b$2 [-x0-9a-fA-F]*" <<<"$1" | head -1 | cut -d' ' -f2)"
+  [[ $value == x* ]] && value="0$value"
+  [ -n "$value" ] && echo "$((value))"
+}
+
+# A number as little-endian hex bytes for ubxtool -c: le 4 1000000 -> 40,42,0f,00
+le() {
+  local i out=()
+  for ((i = 0; i < $1; i++)); do
+    out+=("$(printf '%02x' $((($2 >> (8 * i)) & 255)))")
+  done
+  (IFS=,; echo "${out[*]}")
+}
+
+# The UBX-CFG-TP5 message that sets the pulse rate while the GPS has a fix,
+# keeping every other timepulse setting as the report $1 shows it. The pulse
+# is high for a tenth of its period.
+tp5_command() {
+  local report=$1 hz=$2 period flags
+  period=$((1000000 / hz))
+  flags="$(tp5_field "$report" flags)" || return 1
+  # Bit 3 set would mean the module counts in Hz rather than microseconds.
+  (( (flags & 8) == 0 )) || return 1
+  # Use the "locked" pair of values (bit 2), length in microseconds (bit 4).
+  flags=$((flags | 4 | 16))
+  echo "06,31,$(le 1 "$(tp5_field "$report" tpIdx)"),$(le 1 "$(tp5_field "$report" version)"),00,00,$(
+    le 2 "$(tp5_field "$report" antCableDelay)"),$(le 2 "$(tp5_field "$report" rfGroupDelay)"),$(
+    le 4 "$(tp5_field "$report" freqPeriod)"),$(le 4 "$period"),$(
+    le 4 "$(tp5_field "$report" pulseLenRatio)"),$(le 4 $((period / 10))),$(
+    le 4 "$(tp5_field "$report" userConfigDelay)"),$(le 4 "$flags")"
+}
+
+set_pps_rate() {
+  local hz report command
+  hz="$(pps_rate_wanted)"
+  case "$hz" in
+    1|2|4|5|8|10) ;;
+    *) log "GPS pulse rate: $hz a second is not supported (1, 2, 4, 5, 8 or 10)"; return 1 ;;
+  esac
+  report="$(timeout 8 ubxtool -p CFG-TP5 "$GPSD_DEVICE" 2>/dev/null | grep -A4 '^UBX-CFG-TP5:')"
+  if [ "$(tp5_field "$report" freqPeriodLock)" = "$((1000000 / hz))" ]; then
+    log "GPS pulse rate: $hz a second (already)"
+    return 0
+  fi
+  if ! command="$(tp5_command "$report" "$hz")"; then
+    log "GPS pulse rate: could not read the GPS's timepulse settings"
+    return 1
+  fi
+  timeout 8 ubxtool -c "$command" "$GPSD_DEVICE" >/dev/null 2>&1
+  report="$(timeout 8 ubxtool -p CFG-TP5 "$GPSD_DEVICE" 2>/dev/null | grep -A4 '^UBX-CFG-TP5:')"
+  if [ "$(tp5_field "$report" freqPeriodLock)" = "$((1000000 / hz))" ]; then
+    log "GPS pulse rate: set to $hz a second"
+  else
+    log "GPS pulse rate: the GPS did not take $hz a second"
+    return 1
+  fi
+}
+
+# For the tests: define the functions above without touching the machine.
+# shellcheck disable=SC2317
+[ "${TIMESERVER_TUNE_LIBRARY:-}" = 1 ] && return 0
+
 # 1. Run the CPU at a fixed speed. With the default "ondemand" governor the
 #    speed (and so the delay before a PPS pulse is timestamped, and the board
 #    temperature) changes with load.
@@ -78,6 +157,13 @@ fi
 #      chrony.conf is measured for 115200). gpsd follows the change itself.
 #    - Dynamic model 2, "stationary": the antenna does not move, which steadies
 #      the receiver's timing.
+#    - The pulse rate chrony.conf expects ("rate" on the PPS refclock line;
+#      1 a second if it has none). More pulses a second let chrony average
+#      away more of the Pi's interrupt jitter. This one is NOT saved in the
+#      module, so a GPS that lost power wakes at its own 1 a second, which
+#      chrony accepts at any rate setting. The opposite mismatch (GPS faster
+#      than chrony expects) puts pulses where chrony takes them for the top
+#      of the second, so install.sh stops chrony while the rate changes.
 GPS_BAUD="${GPS_BAUD:-115200}"
 GPS_PATH="${GPSD_DEVICE##*:}"
 
@@ -121,6 +207,7 @@ if command -v ubxtool >/dev/null; then
         log "GPS serial speed: could not set $GPS_BAUD"
         exit 1
       fi
+      set_pps_rate || exit 1
       exit 0
     fi
     sleep 2
