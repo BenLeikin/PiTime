@@ -1,7 +1,10 @@
 # The Pi runs Python 3.11 (Raspberry Pi OS Bookworm).
 target-version = "py311"
 line-length = 100
-extend-include = ["etc/NetworkManager/dispatcher.d/50-link-failover-garp"]
+extend-include = [
+    "etc/NetworkManager/dispatcher.d/50-link-failover-garp",
+    "usr/local/sbin/timeserver-tempfilter",
+]
 
 [lint]
 select = [

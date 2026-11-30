@@ -42,6 +42,8 @@ FILES=(
   etc/NetworkManager/dispatcher.d/50-link-failover-garp
   etc/sysctl.d/90-timeserver-failover.conf
   usr/local/sbin/timeserver-tune
+  usr/local/sbin/timeserver-tempfilter
+  systemd/timeserver-tempfilter.service
   systemd/timeserver-tune.service
   etc/systemd/system.conf.d/90-timeserver-watchdog.conf
   etc/apt/apt.conf.d/20auto-upgrades
@@ -87,6 +89,8 @@ etc/default/gpsd:/etc/default/gpsd \
 etc/NetworkManager/dispatcher.d/50-link-failover-garp:/etc/NetworkManager/dispatcher.d/50-link-failover-garp \
 etc/sysctl.d/90-timeserver-failover.conf:/etc/sysctl.d/90-timeserver-failover.conf \
 usr/local/sbin/timeserver-tune:/usr/local/sbin/timeserver-tune \
+usr/local/sbin/timeserver-tempfilter:/usr/local/sbin/timeserver-tempfilter \
+systemd/timeserver-tempfilter.service:/etc/systemd/system/timeserver-tempfilter.service \
 systemd/timeserver-tune.service:/etc/systemd/system/timeserver-tune.service \
 site/etc/systemd/system/gitlab-runner.service.d/timeserver.conf:/etc/systemd/system/gitlab-runner.service.d/timeserver.conf \
 etc/systemd/system.conf.d/90-timeserver-watchdog.conf:/etc/systemd/system.conf.d/90-timeserver-watchdog.conf \

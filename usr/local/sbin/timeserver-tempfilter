@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Steady temperature for chrony's tempcomp.
+
+The Pi's CPU temperature sensor reads in steps of about 0.49 C and jitters by
+a degree from one second to the next, while the crystal it stands in for warms
+and cools over minutes. chrony's tempcomp takes single readings, so fed the raw
+sensor it turns that jitter into frequency jumps (0.07 ppm per step here) and
+the PPS loop gets worse, not better.
+
+This reads the sensor every second, averages it over a few minutes and writes
+the result where chrony reads it instead (see tempcomp in chrony.conf). The
+jitter then works in our favour: averaged, it resolves temperature much more
+finely than one step.
+
+Run by timeserver-tempfilter.service. Values are millidegrees C, like the
+sensor's own file.
+"""
+
+import argparse
+import contextlib
+import os
+import socket
+import sys
+import time
+
+SENSOR = "/sys/class/thermal/thermal_zone0/temp"
+OUTPUT = "/run/timeserver-temp/temperature"
+
+
+class Smoother:
+    """Exponential average with time constant `tau` seconds.
+
+    Until `tau` seconds of readings are in, it is a plain mean of what has
+    been seen, so the first value out is already usable and one early outlier
+    does not linger.
+    """
+
+    def __init__(self, tau):
+        self.tau = float(tau)
+        self.value = None
+        self.elapsed = 0.0
+
+    def add(self, reading, dt=1.0):
+        """Take one reading, `dt` seconds after the last; return the average."""
+        if self.value is None:
+            self.value = float(reading)
+            self.elapsed = dt
+            return self.value
+        self.elapsed += dt
+        weight = dt / min(self.elapsed, self.tau)
+        self.value += min(weight, 1.0) * (reading - self.value)
+        return self.value
+
+
+def read_sensor(path):
+    """The sensor's reading, or None if it could not be read just now."""
+    try:
+        with open(path) as f:
+            return float(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def write_atomic(path, value):
+    """Replace the file in one step so chrony never reads half a number."""
+    tmp = f"{path}.tmp"
+    with open(tmp, "w") as f:
+        f.write(f"{value:.1f}\n")
+    os.replace(tmp, path)
+
+
+def notify_ready():
+    """Tell systemd the first value is written (Type=notify), so chrony,
+    ordered after this service, finds the file."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s, contextlib.suppress(OSError):
+        s.sendto(b"READY=1", address)
+
+
+def main(argv=None):
+    """Read, smooth and write the temperature until stopped."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--sensor", default=SENSOR)
+    parser.add_argument("--output", default=OUTPUT)
+    parser.add_argument("--tau", type=float, default=300.0,
+                        help="averaging time constant in seconds (default 300)")
+    parser.add_argument("--interval", type=float, default=1.0,
+                        help="seconds between readings (default 1)")
+    args = parser.parse_args(argv)
+
+    smoother = Smoother(args.tau)
+    ready = False
+    next_at = time.monotonic()
+    while True:
+        reading = read_sensor(args.sensor)
+        if reading is not None:
+            # A failed read is skipped: the last written value stays in place.
+            write_atomic(args.output, smoother.add(reading, args.interval))
+            if not ready:
+                notify_ready()
+                ready = True
+        next_at += args.interval
+        time.sleep(max(0.0, next_at - time.monotonic()))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

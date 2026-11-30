@@ -20,6 +20,7 @@ PORT=8080
 BOOT_CONFIG=/boot/firmware/config.txt
 WITH_CONFIGS=0
 RESTART_CHRONY=0
+RESTART_TEMPFILTER=0
 RESTART_GPSD=0
 
 for arg in "$@"; do
@@ -125,6 +126,23 @@ install_config site/etc/default/chrony-dashboard /etc/default/chrony-dashboard |
 
 if [[ $WITH_CONFIGS -eq 1 ]]; then
   log "Installing system configs"
+  # Smoothed temperature for chrony's tempcomp. Installed and started before
+  # chrony's config, which reads the file it writes.
+  if install_config usr/local/sbin/timeserver-tempfilter \
+      /usr/local/sbin/timeserver-tempfilter 0755; then
+    RESTART_TEMPFILTER=1
+  fi
+  if install_config systemd/timeserver-tempfilter.service \
+      /etc/systemd/system/timeserver-tempfilter.service; then
+    RESTART_TEMPFILTER=1
+  fi
+  systemctl daemon-reload
+  systemctl enable timeserver-tempfilter.service >/dev/null 2>&1
+  if [[ $RESTART_TEMPFILTER -eq 1 ]]; then
+    systemctl restart timeserver-tempfilter.service
+  else
+    systemctl start timeserver-tempfilter.service
+  fi
   if install_config etc/chrony/chrony.conf /etc/chrony/chrony.conf; then
     RESTART_CHRONY=1
   fi

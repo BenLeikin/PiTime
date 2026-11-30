@@ -1,0 +1,33 @@
+[Unit]
+Description=Steady CPU temperature for chrony's temperature compensation
+# chrony reads the file this writes; start first so it is there.
+Before=chrony.service
+
+[Service]
+Type=notify
+ExecStart=/usr/local/sbin/timeserver-tempfilter
+Restart=always
+RestartSec=5
+# Keep it off CPU 0 (the PPS interrupt's CPU) and out of everyone's way.
+Nice=10
+CPUAffinity=1 2
+
+# It reads one file in /sys and writes one in /run: nothing else.
+DynamicUser=yes
+RuntimeDirectory=timeserver-temp
+RuntimeDirectoryMode=0755
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
