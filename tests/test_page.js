@@ -311,7 +311,7 @@ test('history charts scale robustly and break lines at gaps', () => {
 test('link, expiry and GPS-lost display', () => {
   const { page, elements } = loadPage();
   assert.strictEqual(page.linkText({ kind: 'Wi-Fi', signal_dbm: -38 }), 'Wi-Fi -38 dBm');
-  assert.strictEqual(page.linkText({ kind: 'cable', signal_dbm: null }), 'cable');
+  assert.strictEqual(page.linkText({ kind: 'Ethernet', signal_dbm: null }), 'Ethernet');
   assert.strictEqual(page.linkText(null), '—');
 
   page.setExpiry('exp', { expires: '2027-01-28', days: 63 }, 'none', 21);

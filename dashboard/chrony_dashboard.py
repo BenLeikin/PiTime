@@ -1001,7 +1001,7 @@ def get_network_link(route="/proc/net/route", wireless="/proc/net/wireless",
                      sys_net="/sys/class/net"):
     """The interface carrying the default route: {"iface", "kind", "signal_dbm"}.
 
-    kind is "cable" or "Wi-Fi"; signal_dbm is the Wi-Fi signal, or None. It
+    kind is "Ethernet" or "Wi-Fi"; signal_dbm is the Wi-Fi signal, or None. It
     decides what clients get: tens of microseconds over a cable, milliseconds
     over Wi-Fi.
     """
@@ -1030,7 +1030,7 @@ def get_network_link(route="/proc/net/route", wireless="/proc/net/wireless",
                         signal = safe_float(line.split()[3].rstrip("."))
         except (OSError, IndexError):
             pass
-    return {"iface": iface, "kind": "Wi-Fi" if wifi else "cable", "signal_dbm": signal}
+    return {"iface": iface, "kind": "Wi-Fi" if wifi else "Ethernet", "signal_dbm": signal}
 
 
 def get_system_info():

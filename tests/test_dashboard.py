@@ -525,7 +525,7 @@ class NetworkLinkTests(TempDirTest):
                                    os.path.join(self.dir, "net"))
 
     def test_cable_preferred_by_metric(self):
-        self.assertEqual(self.link(self.ROUTE), {"iface": "end0", "kind": "cable", "signal_dbm": None})
+        self.assertEqual(self.link(self.ROUTE), {"iface": "end0", "kind": "Ethernet", "signal_dbm": None})
 
     def test_wifi_with_signal(self):
         wifi_only = "\n".join(line for line in self.ROUTE.splitlines() if not line.startswith("end0"))

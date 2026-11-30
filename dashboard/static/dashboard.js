@@ -848,7 +848,7 @@ function render(d) {
 }
 
 
-// "cable" or "Wi-Fi -38 dBm": what carries this server's traffic, which decides
+// "Ethernet" or "Wi-Fi -38 dBm": what carries this server's traffic, which decides
 // whether clients get microseconds or milliseconds.
 function linkText(link) {
   if (!link || link.kind === 'none') return '\u2014';
@@ -1642,7 +1642,7 @@ const GLOSSARY = {
   'Health': 'The dashboard status over time: green OK, yellow DEGRADED, red FAULT.',
   'Client traffic': 'NTP requests per hour, how many were NTS-authenticated, and how many were dropped by the rate limits or access rules.',
   'Crystal ageing (last 30 days)': 'Each point is one day: the clock crystal\'s frequency error, corrected to a fixed temperature using the temperature effect measured from the same data. What is left changes slowly as the crystal ages; the trend is how fast.',
-  'Link': 'The network interface carrying this server\'s traffic. Over a cable clients get time good to tens of microseconds; over Wi-Fi, to milliseconds.',
+  'Link': 'The network interface carrying this server\'s traffic: Ethernet (the cable), or Wi-Fi with its signal strength. Over Ethernet clients get time good to tens of microseconds; over Wi-Fi, to milliseconds.',
   'NTS Certificate': 'When the TLS certificate used for NTS (authenticated time) expires. It must be renewed before then; the status turns DEGRADED three weeks ahead.',
 
   // Tracking detail

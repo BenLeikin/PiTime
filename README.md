@@ -283,8 +283,8 @@ disk every 10 minutes to spare the SD card.
 
 ## On the page
 
-- The header shows the active network link: cable, or Wi-Fi and its signal.
-  Over a cable clients get time good to tens of microseconds; over Wi-Fi, to
+- The header shows the active network link: Ethernet, or Wi-Fi and its signal.
+  Over Ethernet clients get time good to tens of microseconds; over Wi-Fi, to
   milliseconds.
 - When the clock is not on GPS, a banner says since when, what it uses
   instead, and chrony's bound on its error.
