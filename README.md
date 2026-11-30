@@ -4,7 +4,7 @@ As mentioned here: https://www.hackster.io/news/got-the-time-ben-leikin-does-tha
 
 A self-hosted, GPS-disciplined Stratum 1 time server running on a Raspberry Pi 4, with a live mission-control style web dashboard, PTP master support, and NTS (Network Time Security) authentication.
 
-Built for accuracy, transparency, and learning. Achieves sub-microsecond offset and ~200ns PPS jitter using a $15 GPS module and the Pi's built-in GPIO PPS support.
+Built for accuracy, transparency, and learning. Holds its clock within about 50 ns of the GPS pulse (RMS) using a $15 GPS module and the Pi's built-in GPIO PPS support.
 
 https://ntp.pilg0re.net
 
@@ -32,11 +32,11 @@ Real numbers from a running instance:
 |---|---|
 | Stratum | 1 |
 | Reference | GPS via PPS |
-| Typical last offset | 100-1000 nanoseconds |
-| PPS sample standard deviation | ~200 ns |
-| RMS offset | <1 microsecond |
+| Typical last offset | 20-110 nanoseconds |
+| PPS sample standard deviation | 30-60 ns |
+| RMS offset | ~50 ns over half an hour (it reads higher for some hours after chrony restarts) |
 | Root delay | 1 nanosecond (minimum reported) |
-| Frequency stability | <0.05 ppm skew |
+| Frequency stability | ~0.002 ppm skew |
 | CPU usage | under 1% of the Pi (chrony, gpsd and the dashboard together) |
 | Cost | ~$90 total hardware |
 
@@ -141,8 +141,9 @@ Everything specific to one site (who may use the server, the NTS host name, the 
 | `boot/firmware/config.txt.required` | – | Lines `install.sh` adds to `/boot/firmware/config.txt` if missing (UART, Bluetooth off, PPS on GPIO 18) |
 | `etc/NetworkManager/dispatcher.d/50-link-failover-garp` | `/etc/NetworkManager/dispatcher.d/` | Announces the address when the active link changes |
 | `etc/sysctl.d/90-timeserver-failover.conf` | `/etc/sysctl.d/` | Only the preferred link answers ARP |
-| `usr/local/sbin/timeserver-tune` | `/usr/local/sbin/` | Boot-time low-jitter settings: fixed CPU speed, other interrupts off the PPS CPU, GPS stationary mode |
+| `usr/local/sbin/timeserver-tune` | `/usr/local/sbin/` | Boot-time low-jitter settings: fixed CPU speed, other interrupts off the PPS CPU, GPS stationary mode and pulse rate |
 | `systemd/timeserver-tune.service` | `/etc/systemd/system/` | Runs `timeserver-tune` at boot |
+| `usr/local/sbin/timeserver-tempfilter`, `systemd/timeserver-tempfilter.service` | `/usr/local/sbin/`, `/etc/systemd/system/` | Keeps a five-minute average of the CPU temperature for chrony's `tempcomp` |
 | `etc/systemd/system.conf.d/90-timeserver-watchdog.conf` | `/etc/systemd/system.conf.d/` | Hardware watchdog: reboots the Pi if it hangs |
 | `etc/apt/apt.conf.d/20auto-upgrades`, `52timeserver-unattended-upgrades` | `/etc/apt/apt.conf.d/` | Automatic security updates; reboot only when one needs it |
 | `etc/udev/rules.d/99-pps.rules` | `/etc/udev/rules.d/` | Makes `/dev/pps*` readable without root (copy by hand) |
@@ -315,14 +316,23 @@ disk every 10 minutes to spare the SD card.
   core). The PPS pin's interrupt is always serviced on CPU 0 and cannot be
   moved, so this leaves CPU 0 to it;
 - puts the u-blox receiver in its stationary model and its serial port at
-  115200 baud, so NMEA arrives 0.07 s after the second instead of 0.13 s.
+  115200 baud, so NMEA arrives 0.08 s after the second instead of 0.13 s;
+- sets the receiver to ten pulses a second (the `rate` in `chrony.conf`), so
+  chrony averages ten times the pulses in each poll and more of the Pi's
+  interrupt jitter cancels.
 
-On my Pi this roughly halved the spread of PPS offsets.
+Measured on my Pi over half an hour each, as the RMS of chrony's offsets from
+GPS: 184 ns before, 81 ns with temperature compensation, 48 ns with ten
+pulses a second as well.
 
 The crystal's frequency follows temperature (-0.14 ppm per degree C on my
 Pi, which explained 99% of its frequency changes). `chrony.conf` logs the CPU
-temperature next to the frequency and applies the fitted compensation. To fit
-your own Pi, set the `tempcomp` coefficients to `0 0 0 0` for a few days, then:
+temperature next to the frequency and applies the fitted compensation. The
+temperature it reads is a five-minute average kept by
+`timeserver-tempfilter.service`, not the sensor itself, which steps by half a
+degree and jitters by a whole one: fed raw, it made the clock ten times worse.
+To fit your own Pi, set the `tempcomp` coefficients to `0 0 0 0` for a few
+days, then:
 
 ```bash
 tools/fit_tempcomp.py --host timeserver

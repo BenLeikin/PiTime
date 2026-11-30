@@ -10,14 +10,22 @@ prints the `tempcomp` line that cancels it.
     tools/fit_tempcomp.py --tempcomp tempcomp.log* --tracking tracking.log*
 
 Sign convention. tracking.log's frequency is how fast the uncorrected clock
-runs (positive = fast), with any tempcomp already taken out. tempcomp's value
-is added to the clock's rate (positive = run faster). So if the crystal speeds
-up by b ppm per unit of temperature, the compensation must be -b:
+runs (positive = fast). tempcomp's value is added to the clock's rate
+(positive = run faster). So if the crystal speeds up by b ppm per unit of
+temperature, the compensation must be -b:
 
     f(T)    = a + b*(T - T0) + c*(T - T0)^2        (fitted here)
     comp(T) =     -b*(T - T0) - c*(T - T0)^2       (k0 = 0, k1 = -b, k2 = -c)
 
 k0 stays 0 so the average frequency remains in chrony's drift file.
+
+Refitting while compensation is on. Once tempcomp has non-zero coefficients,
+the frequency in tracking.log is the crystal's plus the compensation being
+applied (on 2026-11-30 it stepped from 8.00 to 8.47 ppm the moment +0.47 ppm
+of compensation went on). tempcomp.log records that compensation next to each
+temperature, so it is subtracted here and the fit is always of the crystal
+itself. Logs from before and after compensation can be mixed freely, and the
+line printed replaces the one in chrony.conf rather than adding to it.
 """
 
 import argparse
@@ -45,14 +53,14 @@ def parse_time(date, clock):
 
 
 def parse_tempcomp(lines):
-    """[(epoch, temperature)] from tempcomp.log lines."""
+    """[(epoch, temperature, compensation ppm)] from tempcomp.log lines."""
     out = []
     for line in lines:
         parts = line.split()
         if len(parts) < 4 or parts[0][:2] != "20":
             continue
         try:
-            out.append((parse_time(parts[0], parts[1]), float(parts[2])))
+            out.append((parse_time(parts[0], parts[1]), float(parts[2]), float(parts[3])))
         except ValueError:
             continue
     return sorted(set(out))
@@ -87,13 +95,15 @@ def drop_after_restarts(freqs):
 
 
 def pair_up(temps, freqs):
-    """Give each frequency row the latest temperature reading before it."""
-    times = [t for t, _ in temps]
+    """Give each frequency row the latest temperature reading before it, and
+    take out the compensation chrony was applying at that reading, leaving the
+    crystal's own frequency."""
+    times = [row[0] for row in temps]
     pairs = []
     for t, f in freqs:
         i = bisect.bisect_right(times, t) - 1
         if i >= 0 and t - times[i] <= MAX_TEMP_AGE_S:
-            pairs.append((t, temps[i][1], f))
+            pairs.append((t, temps[i][1], f - temps[i][2]))
     return pairs
 
 
@@ -189,7 +199,7 @@ def fit(temps, freqs):
         "t0": t0, "k0": 0.0, "k1": k1, "k2": k2,
         "comp_at_extremes": extremes,
         "problems": problems,
-        "line": (f"tempcomp /sys/class/thermal/thermal_zone0/temp 30 "
+        "line": (f"tempcomp /run/timeserver-temp/temperature 30 "
                  f"{t0} 0 {k1:.6e} {k2:.6e}"),
     }
 

@@ -2,6 +2,31 @@
 
 Notable changes to this project. Versions follow [semantic versioning](https://semver.org/): the major number changes when an upgrade needs action on an existing install.
 
+## [2.6.0] - 2026-11-30
+
+Measured on the Pi over half an hour each, as the RMS of chrony's offsets from GPS: 184 ns before 2.5.0, 1242 ns with 2.5.0's compensation, 81 ns with the fix below, 48 ns with ten pulses a second as well.
+
+### Fixed
+
+- **Temperature compensation made the clock worse in 2.5.0.** The Pi's temperature sensor steps by 0.49 C and jitters by a degree from second to second; chrony took single readings, so every step jumped the clock's frequency by 0.07 ppm. A new service, `timeserver-tempfilter`, averages the sensor over five minutes and chrony reads that instead.
+- `tools/fit_tempcomp.py` gave a wrong fit from logs recorded with compensation on, because chrony's logged frequency then includes the compensation. It now subtracts what was being applied, so it can be run at any time, and it prints the line with the averaged temperature's path.
+
+### Added
+
+- **Ten GPS pulses a second.** The GPS now sends ten pulses a second instead of one and chrony uses them all (`rate 10` on the PPS line), so more of the Pi's interrupt jitter averages out. `timeserver-tune` sets the GPS to whatever rate `chrony.conf` asks for, and `install.sh` stops chrony while the rate changes.
+- **The clock at the top shows decimals as far as the clock is good**: down to the spread of its readings of the GPS pulse, seven decimals (100 ns) at present. The bright digits are the ones your browser really knows, from its round trip to the server; the fainter ones pass too fast for a network or a screen and only spin for show, as the "?" tip says. With "reduce motion" set it stays at milliseconds.
+- `std_dev_s` on each row of `sourcestats` in `/api/status`.
+
+### Changed
+
+- The link in the header reads "Ethernet" or "Wi-Fi" (it said "cable").
+- The NMEA `offset` in `chrony.conf` is 0.079 s (was 0.070): the GPS's time messages arrive about 9 ms later with ten pulses a second.
+
+### Upgrade notes
+
+- With ten pulses a second the GPS's time messages must be right within 40 ms, not 400, to number the pulses; they are within about 3 ms. If your receiver or baud rate differs, check `chronyc sourcestats` (NMEA's offset should be a few milliseconds) or use `rate 5`, as the comments in `chrony.conf` describe.
+- Going back to an older version: deploy it, then power the GPS off and on (or run this version's `GPS_PPS_HZ=1 timeserver-tune`). Older versions do not set the pulse rate, and chrony expecting one pulse a second while the GPS sends ten is 0.1 s wrong.
+
 ## [2.5.0] - 2026-11-30
 
 ### Added

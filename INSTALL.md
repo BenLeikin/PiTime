@@ -118,7 +118,7 @@ You should see JSON with TPV (position) and SKY (satellites) data. If no TPV app
 
 ```
 # GPS time of day from gpsd (NMEA sentences), only used to number the pulses
-refclock SHM 0 refid NMEA precision 1e-3 offset 0.070 delay 0.2 noselect
+refclock SHM 0 refid NMEA precision 1e-3 offset 0.079 delay 0.2 noselect
 
 # PPS pulse from GPIO (high precision, used for sync)
 refclock PPS /dev/pps0 refid PPS lock NMEA precision 1e-9 prefer
@@ -142,7 +142,7 @@ ratelimit interval 1 burst 16 leak 2
 sudo ntpshmmon -n 20
 ```
 
-On the `NTP0` lines, the `Clock` column minus the `Real` column is the delay. Put its average in `offset`. Measure it after the tuning service (section 10) has switched the GPS to 115200 baud, because the delay depends on the speed: for my module it is about 0.070 s at 115200 baud and 0.13 s at the module's default 9600.
+On the `NTP0` lines, the `Clock` column minus the `Real` column is the delay. Put its average in `offset`. Measure it after the tuning service (section 10) has switched the GPS to 115200 baud, because the delay depends on the speed: for my module it is about 0.079 s at 115200 baud with ten pulses a second (0.070 s at one a second) and 0.13 s at the module's default 9600.
 
 Disable chrony's seccomp filter, which silently blocks the PPS device:
 
@@ -250,13 +250,14 @@ ssh root@host bash /tmp/convert-to-chrony.sh
 - sets the CPU governor to `performance`;
 - moves every movable interrupt (network, SD card, Wi-Fi, serial) to CPUs 1-2, leaving CPU 0 to the PPS interrupt, which Linux will not move;
 - sets the u-blox receiver's dynamic model to stationary;
-- sets the receiver's serial port to 115200 baud, so each second's NMEA arrives sooner (gpsd follows the change by itself).
+- sets the receiver's serial port to 115200 baud, so each second's NMEA arrives sooner (gpsd follows the change by itself);
+- sets the receiver's pulse rate to the `rate` on the PPS line of `chrony.conf` (ten a second in this repository's config; one if the line has no `rate`).
 
-The last two are also saved in the receiver's battery-backed memory (`ubxtool -p SAVE`), but that memory does not survive a long power cut, so the script sends them again at every boot.
+The model and the speed are also saved in the receiver's battery-backed memory (`ubxtool -p SAVE`), but that memory does not survive a long power cut, so the script sends them again at every boot. The pulse rate is deliberately not saved: a receiver that lost power wakes at one pulse a second, which chrony accepts at any `rate`. The reverse is not safe. If you lower `rate` in `chrony.conf`, apply it with `install.sh --configs`, which stops chrony while the receiver changes rate; chrony running with fewer pulses expected than the receiver sends takes one of the extra pulses for the top of the second and is 0.1 s wrong.
 
 Check it with `journalctl -u timeserver-tune`. To undo it, `sudo systemctl disable timeserver-tune` and reboot.
 
-For temperature compensation, the repository's `chrony.conf` logs the CPU temperature (`tempcomp ... 0 0 0 0`, which applies no correction). After a few days of logging, run `tools/fit_tempcomp.py --host <pi>` from a workstation; it prints the `tempcomp` line to put in `chrony.conf`, or says why there is not enough data yet.
+For temperature compensation, `chrony.conf` reads the CPU temperature from `/run/timeserver-temp/temperature`, a five-minute average written by `timeserver-tempfilter.service` (also installed by `--configs`). It does not read the sensor directly: the Pi's sensor steps by half a degree and jitters by a degree from second to second, and chrony would turn each step into a frequency jump. The coefficients in the repository are fitted to my Pi. For yours, set them to `0 0 0 0` (no correction, temperature still logged), wait a few days, and run `tools/fit_tempcomp.py --host <pi>` from a workstation; it prints the `tempcomp` line to put in `chrony.conf`, or says why there is not enough data yet. It can be run again at any time, with compensation on, to check or refine the fit.
 
 ### SSH
 
@@ -308,7 +309,7 @@ See the README for the SSH alias it expects.
 
 **NMEA is fine but PPS is never selected**: The lock needs the NMEA time within 0.2 s of the truth. Check the NMEA line in `chronyc sources`; if its offset is far from zero, recalibrate `offset` (section 5).
 
-**PPS pulses firing too fast (>1 per second)**: Almost always a loose wire or the wrong GPIO pin. A floating PPS line picks up noise. Re-seat the connection at both ends.
+**PPS pulses firing too fast**: With this repository's `rate 10`, ten a second is correct (`journalctl -u timeserver-tune` says what rate the receiver was set to). More than that, or more than one a second at `rate 1`, is almost always a loose wire or the wrong GPIO pin. A floating PPS line picks up noise. Re-seat the connection at both ends.
 
 **Dashboard shows "DEGRADED"**: Means chrony is synced to internet NTP instead of GPS, or the GPS has no fix. The banner lists the reasons. Check GPS antenna position and `chronyc sources` to confirm.
 
