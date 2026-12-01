@@ -2,6 +2,30 @@
 
 Notable changes to this project. Versions follow [semantic versioning](https://semver.org/): the major number changes when an upgrade needs action on an existing install.
 
+## [2.7.0] - 2026-12-01
+
+### Changed
+
+- **The dashboard has a new look: plain and utilitarian, in light and dark.** A switch in the header picks Auto, Light or Dark. Auto follows your device; a choice is remembered in that browser. The space-mission styling is gone: no starfield, scanlines, glows, cut corners, blinking status dot or radar sweep on the sky view.
+- **Plain wording.** Labels are sentence case instead of spaced capitals, and status texts say what they mean: "OK: synced and serving time" (was "NOMINAL ▸ LOCKED & SERVING"), "Serving time" / "Not synced" / "No connection" (were "TRANSMITTING" / "NOT SYNCED" / "NO LINK"), "Connection lost" (was "TELEMETRY LINK LOST"), "GPS lost: free-running". Some cards are renamed: "GPS receiver" (was "GPS Subsystem"), "Hardware" (was "Hardware Vitals"), "PPS offset" (was "PPS Discipline"), "Fix held for" (was "Time Since Lock").
+- **System fonts.** The page uses the viewer's own fonts, so it looks slightly different from one device to another and has nothing to download. The bundled Orbitron and Space Mono files, and the server code that served them, are removed.
+- Chart lines use a blue, orange and green set checked for colour-blind separation in both themes; the health chart's legend has colour swatches.
+- Signal-strength numbers sit above their bars, not on top of them.
+
+### Removed
+
+- The help tip on the time zone label above the header clock.
+
+### Fixed
+
+- The status line showed a dash when there was nothing to report; it is now empty.
+- Two texts still said the GPS sends one pulse a second (it sends ten since 2.6.0); they no longer give a rate.
+
+### Upgrade notes
+
+- `install.sh` deletes `/opt/chrony-dashboard/static/fonts`, which is no longer used.
+- A browser with the old page open needs a reload to get the new look.
+
 ## [2.6.0] - 2026-11-30
 
 Measured on the Pi over half an hour each, as the RMS of chrony's offsets from GPS: 184 ns before 2.5.0, 1242 ns with 2.5.0's compensation, 81 ns with the fix below, 48 ns with ten pulses a second as well.
