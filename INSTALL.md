@@ -313,6 +313,6 @@ See the README for the SSH alias it expects.
 
 **Dashboard shows "DEGRADED"**: Means chrony is synced to internet NTP instead of GPS, or the GPS has no fix. The banner lists the reasons. Check GPS antenna position and `chronyc sources` to confirm.
 
-**Dashboard shows "TELEMETRY LINK LOST"**: The page cannot reach the dashboard service; what is on screen is old. Check `systemctl status chrony-webpage`.
+**Dashboard shows "Connection lost"**: The page cannot reach the dashboard service; what is on screen is old. Check `systemctl status chrony-webpage`.
 
 **No satellites visible**: GPS module needs a clear view of the sky. Indoor reception works in windows but not in basements or rooms without exterior walls. Signal strengths of 35 dB-Hz and up are good; a fix that hangs on with 20-25 dB-Hz is fragile.

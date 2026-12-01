@@ -2,7 +2,7 @@
 
 As mentioned here: https://www.hackster.io/news/got-the-time-ben-leikin-does-thanks-to-a-stratum-1-time-server-built-from-a-raspberry-pi-755764618216
 
-A self-hosted, GPS-disciplined Stratum 1 time server running on a Raspberry Pi 4, with a live mission-control style web dashboard, PTP master support, and NTS (Network Time Security) authentication.
+A self-hosted, GPS-disciplined Stratum 1 time server running on a Raspberry Pi 4, with a live web dashboard (light and dark themes), PTP master support, and NTS (Network Time Security) authentication.
 
 Built for accuracy, transparency, and learning. Holds its clock within about 50 ns of the GPS pulse (RMS) using a $15 GPS module and the Pi's built-in GPIO PPS support.
 
@@ -12,7 +12,7 @@ https://ntp.pilg0re.net
 
 - **Stratum 1 NTP server** synchronized directly from GPS satellites
 - **Hardware PPS discipline** via GPIO for nanosecond-grade precision
-- **Mission-control web dashboard** with live satellite sky view, telemetry, and historical PPS jitter
+- **Web dashboard** (light and dark themes) with live satellite sky view, status, and historical PPS jitter
 - **PTP (Precision Time Protocol) master** for PTP-aware clients on the LAN (software timestamping, so microsecond-level)
 - **NTS (Network Time Security)** server for cryptographically authenticated time over the internet
 - **Auto-renewing TLS certificate** via acme.sh wildcard, synced from a separate reverse proxy host
@@ -129,7 +129,7 @@ Everything specific to one site (who may use the server, the NTS host name, the 
 | Path | Installed to | Purpose |
 |---|---|---|
 | `dashboard/chrony_dashboard.py` | `/opt/chrony-dashboard/` | Dashboard server and data collectors |
-| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js`, and `fonts/` (Orbitron and Space Mono, SIL Open Font License) |
+| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js` and `theme.js`. It uses the viewer's system fonts |
 | `systemd/chrony-webpage.service` | `/etc/systemd/system/` | Dashboard service (runs as `_chrony`, sandboxed) |
 | `site/etc/default/chrony-dashboard` | `/etc/default/` | **Site setting:** dashboard options (reverse proxy address, time zone) |
 | `site/etc/chrony/conf.d/site.conf` | `/etc/chrony/conf.d/` | **Site setting:** who may use the server, NTS certificate and host name |
@@ -369,9 +369,8 @@ The dashboard exists because every existing chrony monitoring tool is either ugl
 
 ## License
 
-[MIT](LICENSE). The dashboard page loads the Orbitron and Space Mono fonts from
-Google Fonts at view time; they are not part of this repository and are
-licensed separately (SIL Open Font License).
+[MIT](LICENSE). The dashboard page uses the viewer's own system fonts and loads
+nothing from other sites.
 
 ## Acknowledgments
 

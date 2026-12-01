@@ -2,6 +2,7 @@ const REFRESH_S = 5;
 // Set by render() from the server's own record of the GPS fix; the ticker
 // below only adds the time since that snapshot arrived.
 let fixInfo = null;
+let lastStatus = null;   // the last /api/status answer, for redrawing
 let lastGoodAt = null;   // performance.now() of the last successful poll
 let linkLost = false;
 let fetching = false;
@@ -83,7 +84,6 @@ const canvas = document.getElementById('skyview-canvas');
 const ctx = canvas.getContext('2d');
 let satsCurrent = [];
 let satsAnimated = [];
-let radarAngle = 0;
 
 // Setting canvas.width reallocates and clears the canvas, so do it only when
 // the size really changes, and keep the size for drawSky() to reuse.
@@ -106,6 +106,9 @@ window.addEventListener('resize', resizeCanvas);
 if (typeof ResizeObserver === 'function') {
   new ResizeObserver(resizeCanvas).observe(canvas);
 }
+
+// Text drawn on a canvas: the same system fonts as the rest of the page.
+const CANVAS_FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 function projectSat(el, az, w, h) {
   const cx = w / 2;
@@ -131,26 +134,7 @@ function drawSky() {
 
   if (r <= 0) return;
 
-  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-  grad.addColorStop(0, 'rgba(0,212,255,0.04)');
-  grad.addColorStop(1, 'rgba(0,212,255,0)');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, 2 * Math.PI);
-  ctx.fill();
-
-  if (!REDUCED_MOTION && typeof ctx.createConicGradient === 'function') {
-    const sweepGrad = ctx.createConicGradient(radarAngle, cx, cy);
-    sweepGrad.addColorStop(0, 'rgba(0,212,255,0.18)');
-    sweepGrad.addColorStop(0.1, 'rgba(0,212,255,0.0)');
-    sweepGrad.addColorStop(1, 'rgba(0,212,255,0.0)');
-    ctx.fillStyle = sweepGrad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, 2 * Math.PI);
-    ctx.fill();
-  }
-
-  ctx.strokeStyle = 'rgba(45,74,120,0.4)';
+  ctx.strokeStyle = colours.grid;
   ctx.lineWidth = 1;
   for (const elev of [0, 30, 60]) {
     const ringR = r * (1 - elev / 90);
@@ -166,8 +150,8 @@ function drawSky() {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = colours.cyan;
-  ctx.font = "bold 11px 'Orbitron', sans-serif";
+  ctx.fillStyle = colours.muted;
+  ctx.font = `600 11px ${CANVAS_FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('N', cx, cy - r - 12);
@@ -175,68 +159,39 @@ function drawSky() {
   ctx.fillText('E', cx + r + 12, cy);
   ctx.fillText('W', cx - r - 12, cy);
 
-  ctx.fillStyle = palette().muted;
-  ctx.font = "9px 'Space Mono', monospace";
-  ctx.fillText('30\u00b0', cx + 4, cy - r * 0.667 + 2);
-  ctx.fillText('60\u00b0', cx + 4, cy - r * 0.333 + 2);
+  ctx.font = `10px ${CANVAS_FONT}`;
+  ctx.fillText('30\u00b0', cx + 12, cy - r * 0.667 + 8);
+  ctx.fillText('60\u00b0', cx + 12, cy - r * 0.333 + 8);
 
+  // Satellites in the fix are filled dots, bigger for a stronger signal; the
+  // rest are small grey ones. A ring in the background colour keeps dots that
+  // overlap apart. Numbers are in text colour: the dot carries the meaning.
+  ctx.font = `10px ${CANVAS_FONT}`;
   for (const sat of satsAnimated) {
     if (sat.el == null || sat.az == null) continue;
     const { x, y } = projectSat(sat.el, sat.az, w, h);
     const used = sat.used;
     const ss = sat.ss || 0;
+    const radius = used ? 4 + Math.min(ss / 12, 4) : 3;
 
-    if (used) {
-      ctx.strokeStyle = 'rgba(0,255,136,0.4)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(x, y, 11, 0, 2 * Math.PI);
-      ctx.stroke();
+    ctx.globalAlpha = used || ss > 25 ? 1 : 0.55;
+    ctx.fillStyle = used ? colours.ok : colours.muted;
+    ctx.strokeStyle = colours.surface;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
 
-      ctx.shadowBlur = 14;
-      ctx.shadowColor = colours.green;
-      ctx.fillStyle = colours.green;
-      ctx.beginPath();
-      ctx.arc(x, y, 4 + Math.min(ss / 12, 4), 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-
-      ctx.strokeStyle = 'rgba(0,255,136,0.8)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x - 14, y); ctx.lineTo(x - 9, y);
-      ctx.moveTo(x + 9, y);  ctx.lineTo(x + 14, y);
-      ctx.moveTo(x, y - 14); ctx.lineTo(x, y - 9);
-      ctx.moveTo(x, y + 9);  ctx.lineTo(x, y + 14);
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = ss > 25 ? 'rgba(192,208,224,0.8)' : 'rgba(127,147,178,0.8)';
-      ctx.beginPath();
-      ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
-      ctx.fill();
-    }
-
-    ctx.fillStyle = used ? colours.green : 'rgba(127,147,178,0.9)';
-    ctx.font = "bold 10px 'Space Mono', monospace";
-    ctx.fillText(sat.prn, x, y + (used ? 22 : 12));
+    ctx.fillStyle = used ? colours.text : colours.muted;
+    ctx.fillText(sat.prn, x, y + radius + 8);
   }
-
-  ctx.strokeStyle = colours.amber;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 6, 0, 2 * Math.PI);
-  ctx.moveTo(cx - 10, cy); ctx.lineTo(cx + 10, cy);
-  ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy + 10);
-  ctx.stroke();
-  ctx.fillStyle = colours.amber;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 1.5, 0, 2 * Math.PI);
-  ctx.fill();
 }
 
-// The sky changes slowly, so 20 frames a second is plenty; the sweep angle
-// follows the clock so its speed does not depend on the frame rate.
-// With "reduce motion" set, no radar sweep and no easing: redraw once a second.
+// The sky changes slowly, so 20 frames a second is plenty for easing the
+// satellites to their new places. With "reduce motion" set, no easing: redraw
+// once a second.
 const REDUCED_MOTION = typeof window.matchMedia === 'function' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const SKY_FRAME_MS = REDUCED_MOTION ? 1000 : 50;
@@ -245,7 +200,6 @@ function animateSats(now) {
   requestAnimationFrame(animateSats);
   if (now - lastSkyDraw < SKY_FRAME_MS) return;
   lastSkyDraw = now;
-  radarAngle = REDUCED_MOTION ? 0 : (now / 1000) * 0.72;
   for (let i = 0; i < satsAnimated.length; i++) {
     const sat = satsAnimated[i];
     const target = satsCurrent.find(s => s.prn === sat.prn);
@@ -292,9 +246,8 @@ function drawSparkline(values) {
     text.setAttribute('y', '50%');
     text.setAttribute('text-anchor', 'middle');
     text.setAttribute('fill', palette().muted);
-    text.setAttribute('font-family', 'Space Mono');
-    text.setAttribute('font-size', '10');
-    text.textContent = 'COLLECTING - chrony makes one PPS sample every poll';
+    text.setAttribute('class', 'axis-label');
+    text.textContent = 'Collecting: chrony makes one PPS sample every poll';
     svg.appendChild(text);
     return;
   }
@@ -316,7 +269,7 @@ function drawSparkline(values) {
     line.setAttribute('x2', w);
     line.setAttribute('y1', y);
     line.setAttribute('y2', y);
-    line.setAttribute('stroke', 'rgba(45,74,120,0.3)');
+    line.setAttribute('stroke', colours.grid);
     line.setAttribute('stroke-dasharray', '2,3');
     svg.appendChild(line);
   }
@@ -328,9 +281,9 @@ function drawSparkline(values) {
     zeroLine.setAttribute('x2', w);
     zeroLine.setAttribute('y1', zeroY);
     zeroLine.setAttribute('y2', zeroY);
-    zeroLine.setAttribute('stroke', colours.amber);
+    zeroLine.setAttribute('stroke', colours.muted);
     zeroLine.setAttribute('stroke-dasharray', '4,3');
-    zeroLine.setAttribute('opacity', '0.4');
+    zeroLine.setAttribute('opacity', '0.6');
     svg.appendChild(zeroLine);
   }
 
@@ -343,15 +296,10 @@ function drawSparkline(values) {
   });
   pathStr += ` L ${w} ${h} Z`;
 
-  const fillGrad = `<defs><linearGradient id="ppsGrad" x1="0" x2="0" y1="0" y2="1">
-    <stop offset="0%" stop-color="${colours.cyan}" stop-opacity="0.3"/>
-    <stop offset="100%" stop-color="${colours.cyan}" stop-opacity="0"/>
-  </linearGradient></defs>`;
-  svg.insertAdjacentHTML('afterbegin', fillGrad);
-
   const fill = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   fill.setAttribute('d', pathStr);
-  fill.setAttribute('fill', 'url(#ppsGrad)');
+  fill.setAttribute('fill', colours.series1);
+  fill.setAttribute('opacity', '0.1');
   svg.appendChild(fill);
 
   let d = '';
@@ -363,9 +311,9 @@ function drawSparkline(values) {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   path.setAttribute('d', d);
   path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', colours.cyan);
-  path.setAttribute('stroke-width', '1.5');
-  path.setAttribute('filter', 'drop-shadow(0 0 4px rgba(0,212,255,0.6))');
+  path.setAttribute('stroke', colours.series1);
+  path.setAttribute('stroke-width', '2');
+  path.setAttribute('stroke-linejoin', 'round');
   svg.appendChild(path);
 
   const lastX = (values.length - 1) * stepX;
@@ -373,9 +321,10 @@ function drawSparkline(values) {
   const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
   dot.setAttribute('cx', lastX);
   dot.setAttribute('cy', lastY);
-  dot.setAttribute('r', '3.5');
-  dot.setAttribute('fill', colours.cyan);
-  dot.setAttribute('filter', `drop-shadow(0 0 6px ${colours.cyan})`);
+  dot.setAttribute('r', '4');
+  dot.setAttribute('fill', colours.series1);
+  dot.setAttribute('stroke', colours.surface);
+  dot.setAttribute('stroke-width', '2');
   svg.appendChild(dot);
 }
 
@@ -635,12 +584,12 @@ function showLinkLost() {
   const banner = document.getElementById('status-banner');
   banner.classList.remove('ok', 'degraded');
   banner.classList.add('fault');
-  setText('status-text', '\u2715 TELEMETRY LINK LOST');
+  setText('status-text', 'Connection lost');
   setText('status-issues', lastGoodAt == null
     ? 'no data received yet'
     : 'showing data from ' + formatDuration((performance.now() - lastGoodAt) / 1000) + ' ago');
   const tx = document.getElementById('tx-indicator');
-  tx.textContent = 'NO LINK';
+  tx.textContent = 'No connection';
   tx.classList.add('down');
   updateFixAge();
 }
@@ -670,20 +619,21 @@ function render(d) {
   banner.classList.remove('ok', 'degraded', 'fault');
   if (health.status === 'OK') {
     banner.classList.add('ok');
-    setText('status-text', '\u25C6 NOMINAL \u25B8 LOCKED & SERVING');
+    setText('status-text', 'OK: synced and serving time');
   } else if (health.status === 'DEGRADED') {
     banner.classList.add('degraded');
-    setText('status-text', '\u26A0 DEGRADED');
+    setText('status-text', 'Degraded');
   } else {
     banner.classList.add('fault');
-    setText('status-text', '\u2715 FAULT');
+    setText('status-text', 'Fault');
   }
-  setText('status-issues', health.issues.length ? health.issues.join('  \u25B8  ') : '');
+  // Not setText: with nothing to report the line is empty, not a dash.
+  document.getElementById('status-issues').textContent = health.issues.join(' \u00b7 ');
 
   if (gps.satellites) {
     updateSats(gps.satellites);
     renderSatBars(gps.satellites);
-    setText('skyview-meta', `${gps.sats_used || 0} LOCKED \u25C6 ${gps.sats_visible || 0} VISIBLE`);
+    setText('skyview-meta', `${gps.sats_used || 0} used \u00b7 ${gps.sats_visible || 0} visible`);
   }
 
   setText('g-fix', gps.fix_mode);
@@ -705,7 +655,7 @@ function render(d) {
   updateFixAge();
 
   const tx = document.getElementById('tx-indicator');
-  tx.textContent = health.status === 'FAULT' ? 'NOT SYNCED' : 'TRANSMITTING';
+  tx.textContent = health.status === 'FAULT' ? 'Not synced' : 'Serving time';
   tx.classList.toggle('down', health.status === 'FAULT');
 
   colorizeOffset(secondsText(t.last_offset_s, t.last_offset), t.last_offset_s, 'h-sys-offset');
@@ -727,7 +677,7 @@ function render(d) {
   setText('t-rootdelay', secondsText(t.root_delay_s, t.root_delay));
   setText('t-rootdisp', secondsText(t.root_dispersion_s, t.root_dispersion));
   setText('t-residfreq', t.residual_freq);
-  const actStr = Object.entries(activity).map(([k, v]) => `${v} ${k}`).join(' \u25B8 ');
+  const actStr = Object.entries(activity).map(([k, v]) => `${v} ${k}`).join(' \u00b7 ');
   setText('t-activity', actStr || '\u2014');
 
   setText('s-host', s.hostname);
@@ -757,11 +707,11 @@ function render(d) {
   ccDiv.innerHTML = cpu_cores.map(c => {
     const isIso = isolatedSet.has(c.core);
     return `<div class="core-bar">
-      <span class="label ${isIso ? 'isolated' : ''}">${c.core.toUpperCase()}${isIso ? ' \u25C6' : ''}</span>
+      <span class="label ${isIso ? 'isolated' : ''}"${isIso ? ' title="Isolated core"' : ''}>${c.core.toUpperCase()}</span>
       <div class="track"><div class="fill ${isIso ? 'isolated' : ''}" style="width:${c.usage}%"></div></div>
       <span class="pct">${c.usage}%</span>
     </div>`;
-  }).join('') + (isolatedSet.size > 0 ? '<div style="font-size:0.62rem;color:var(--magenta);margin-top:0.7rem;letter-spacing:0.1em;">\u25C6 ISOLATED CORE \u25C6</div>' : '');
+  }).join('') + (isolatedSet.size > 0 ? '<div class="core-note"><span class="swatch"></span>isolated core</div>' : '');
 
   setText('ss-rx', Number(ss.ntp_packets_received).toLocaleString());
   setText('ss-drop', ss.ntp_packets_dropped);
@@ -808,7 +758,7 @@ function render(d) {
 
   const stb = document.getElementById('stats-body');
   if (sourcestats.length === 0) {
-    stb.innerHTML = '<tr><td colspan="6" style="color:var(--muted);padding:1rem">No stats</td></tr>';
+    stb.innerHTML = '<tr><td colspan="6" class="empty">No stats</td></tr>';
   } else {
     stb.innerHTML = sourcestats.map(r => `
       <tr>
@@ -838,7 +788,7 @@ function render(d) {
     ? lastValue(lastHistory.fields.ntp_requests) : null;
   setText('clients-summary', view.total === 0 ? 'No clients yet'
     : `${view.total} client${view.total === 1 ? '' : 's'} seen, ${view.recent} in the last hour` +
-      (perHour != null ? `  \u25C6  about ${Math.round(perHour * 60).toLocaleString()} requests an hour` : ''));
+      (perHour != null ? ` \u00b7 about ${Math.round(perHour * 60).toLocaleString()} requests an hour` : ''));
   document.getElementById('clients-note').hidden = !d.redacted;
 
   if (d.visitors) {
@@ -878,14 +828,14 @@ function renderHoldover(sync, serverNow) {
   // The snapshot's clock reading is taken a moment before the sync state, so
   // clamp at zero rather than show a negative duration.
   const lost = sync.last_on_gps != null ? Math.max(0, serverNow - sync.last_on_gps) : null;
-  setText('holdover-text', freeRunning ? '\u25C6 GPS LOST \u25B8 FREE-RUNNING' : '\u25C6 GPS LOST \u25B8 ON INTERNET TIME');
+  setText('holdover-text', freeRunning ? 'GPS lost: free-running' : 'GPS lost: on internet time');
   const parts = [];
   if (lost != null) parts.push(`last on GPS ${formatDuration(lost)} ago`);
   else if (sync.since != null) parts.push(`${sync.since_exact ? '' : 'over '}${formatDuration(Math.max(0, serverNow - sync.since))} without GPS`);
   if (!freeRunning) parts.push(`now using ${ref}`);
   else if (ref.includes('(PPS)')) parts.push('no pulses arriving; chrony has not switched source yet');
   if (sync.error_bound_s != null) parts.push(`error bound \u00b1${formatSecondsAsHuman(sync.error_bound_s).replace(/^-/, '')}`);
-  setText('holdover-detail', parts.join('  \u25B8  '));
+  setText('holdover-detail', parts.join(' \u00b7 '));
 }
 
 function generateFunFact(d) {
@@ -903,7 +853,7 @@ function generateFunFact(d) {
   const freq = typeof t.frequency_ppm === 'number' ? t.frequency_ppm : null;
   const ppsTotal = (d.pps_irq && d.pps_irq.total) || 0;
   const hl = v => `<span class="hl">${v}</span>`;
-  const amber = v => `<span class="hl-amber">${v}</span>`;
+  const amber = hl;
   const meters = m => (m < 0.001 ? (m * 1000).toFixed(2) + ' mm'
     : m < 1 ? (m * 100).toFixed(1) + ' cm' : m < 1000 ? m.toFixed(1) + ' m' : (m / 1000).toFixed(2) + ' km');
   const times = v => Math.round(v).toLocaleString() + '×';
@@ -923,7 +873,7 @@ function generateFunFact(d) {
   if (freq != null) {
     live.push(`This Pi's crystal runs ${hl(Math.abs(freq).toFixed(2) + ' ppm ' + (freq > 0 ? 'fast' : 'slow'))}: left alone it would gain or lose ${amber((Math.abs(freq) * 86.4).toFixed(0) + ' ms')} a day. chrony measures that against GPS and cancels it.`);
   }
-  if (ppsTotal > 0) live.push(`The GPS has sent ${hl(ppsTotal.toLocaleString())} pulse-per-second interrupts since this Pi booted: one at the start of every second while it has a fix.`);
+  if (ppsTotal > 0) live.push(`The GPS has sent ${hl(ppsTotal.toLocaleString())} timing pulses since this Pi booted. It sends them only while it has a fix.`);
   if (ntpRx > 0) live.push(`chrony has answered ${hl(ntpRx.toLocaleString())} NTP requests since it last started.`);
 
   const fixed = [
@@ -969,9 +919,12 @@ function palette() {
     return value && String(value).trim() ? String(value).trim() : fallback;
   };
   return {
-    cyan: v('--cyan', '#00d4ff'), green: v('--green', '#00ff88'), amber: v('--amber', '#ffaa00'),
-    red: v('--red', '#ff3355'), yellow: v('--yellow', '#ffd700'), magenta: v('--magenta', '#ff00ff'),
-    text: v('--text', '#c0d0e0'), muted: v('--muted', '#7f93b2'), grid: v('--grid', 'rgba(45,74,120,0.35)'),
+    accent: v('--accent', '#1f5fc4'), ok: v('--ok', '#177a3a'), warn: v('--warn', '#8f6200'),
+    alert: v('--alert', '#b54708'), bad: v('--bad', '#c62828'),
+    // Chart lines, used in this order.
+    series1: v('--series-1', '#2a78d6'), series2: v('--series-2', '#eb6834'), series3: v('--series-3', '#1baf7a'),
+    text: v('--text', '#24292f'), muted: v('--muted', '#5b6573'), grid: v('--grid', 'rgba(91,101,115,0.22)'),
+    surface: v('--surface', '#ffffff'),
   };
 }
 
@@ -1112,7 +1065,7 @@ function drawHistoryChart(id, series, times) {
   if (!drew) {
     svg.appendChild(svgEl('text', { x: '50%', y: '50%', 'text-anchor': 'middle',
       fill: colours.muted, class: 'axis-label' }))
-      .textContent = 'NO DATA YET - one sample is recorded each minute';
+      .textContent = 'No data yet: one sample is recorded each minute';
   }
   const title = (svg.closest('.history-panel') || {}).querySelector;
   const name = title ? svg.closest('.history-panel').querySelector('.history-title').textContent : id;
@@ -1128,7 +1081,7 @@ function drawHealthBand(id, values, times) {
   const w = rect.width || 600;
   const h = rect.height || 22;
   const colours = palette();
-  const healthColours = [colours.green, colours.yellow, colours.red];   // OK, DEGRADED, FAULT
+  const healthColours = [colours.ok, colours.warn, colours.bad];   // OK, DEGRADED, FAULT
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   const bw = w / Math.max(1, values.length);
   const time = [0, 0, 0];
@@ -1136,14 +1089,24 @@ function drawHealthBand(id, values, times) {
     if (v == null) return;
     time[v] += 1;
     svg.appendChild(svgEl('rect', { x: (i * bw).toFixed(2), y: 0,
-      width: (bw + 0.6).toFixed(2), height: h, fill: healthColours[v], opacity: 0.75 }));
+      width: (bw + 0.6).toFixed(2), height: h, fill: healthColours[v], opacity: 0.9 }));
   });
   const recorded = time[0] + time[1] + time[2];
   const legend = document.getElementById(id + '-legend');
-  legend.textContent = recorded === 0 ? 'no data yet' : ['OK', 'DEGRADED', 'FAULT']
-    .map((name, i) => `${name} ${Math.round(100 * time[i] / recorded)}%`).join('  ◆  ');
-  svg.setAttribute('aria-label', `Health over time: ${legend.textContent}`);
-  const names = ['OK', 'DEGRADED', 'FAULT'];
+  const names = ['OK', 'Degraded', 'Fault'];
+  legend.textContent = '';
+  if (recorded === 0) legend.textContent = 'no data yet';
+  else names.forEach((name, i) => {
+    const item = document.createElement('span');
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = healthColours[i];
+    item.appendChild(swatch);
+    item.appendChild(document.createTextNode(`${name} ${Math.round(100 * time[i] / recorded)}%`));
+    legend.appendChild(item);
+  });
+  svg.setAttribute('aria-label', 'Health over time: ' + (recorded === 0 ? 'no data yet'
+    : names.map((name, i) => `${name} ${Math.round(100 * time[i] / recorded)}%`).join(', ')));
   chartData[id] = { series: [{ values, label: 'health', format: v => names[v] || '—' }], times: times || [] };
 }
 
@@ -1157,7 +1120,7 @@ function renderSummary(sum, range) {
   strong.className = cls;
   strong.textContent = `On GPS ${pct.toFixed(pct >= 99.95 || pct < 10 ? 1 : 2)}%`;
   el.appendChild(strong);
-  el.appendChild(document.createTextNode('  ◆  ' + outagesText(sum, range)));
+  el.appendChild(document.createTextNode(' · ' + outagesText(sum, range)));
 }
 
 function outagesText(sum, range) {
@@ -1166,7 +1129,7 @@ function outagesText(sum, range) {
     : `${sum.outages} outage${sum.outages === 1 ? '' : 's'}, longest ${formatDuration(sum.longest_outage_s)}`);
   if (sum.ongoing_outage_since != null) rest.push('one is ongoing');
   if (range) rest.push(`over ${formatDuration(sum.minutes_recorded * 60)} recorded in the last ${range}`);
-  return rest.join('  ◆  ');
+  return rest.join(' · ');
 }
 
 // Daily frequency at a fixed temperature: what is left moves only as the
@@ -1183,7 +1146,7 @@ function renderAgeing(a) {
     note.textContent = `needs 3 days on GPS (${daily.length} so far)`;
   } else {
     note.textContent = `trend ${a.trend_ppm_per_month >= 0 ? '+' : ''}${a.trend_ppm_per_month.toFixed(3)} ppm/month` +
-      `  ◆  temperature effect ${a.temp_coeff_ppm_per_c.toFixed(3)} ppm/°C`;
+      ` · temperature effect ${a.temp_coeff_ppm_per_c.toFixed(3)} ppm/°C`;
   }
   legend.appendChild(note);
 }
@@ -1227,25 +1190,25 @@ function renderHistory(h) {
   const times = cut(f.health.map((_, i) => h.start + (i + 0.5) * h.step));
   const ns = v => formatSecondsAsHuman(v);
   drawHistoryChart('hist-offset', [
-    { values: cut(f.pps_offset_s), color: colours.cyan, label: 'PPS', format: ns, robust: true },
-    { values: cut(f.last_offset_s), color: colours.amber, label: 'clock correction', format: ns,
+    { values: cut(f.pps_offset_s), color: colours.series1, label: 'PPS', format: ns, robust: true },
+    { values: cut(f.last_offset_s), color: colours.series2, label: 'clock correction', format: ns,
       axis: 'right', robust: true },
   ], times);
   drawHistoryChart('hist-freq', [
-    { values: cut(f.frequency_ppm), color: colours.green, label: 'frequency', format: v => v.toFixed(3) + ' ppm' },
-    { values: cut(f.temperature_c), color: colours.amber, label: 'CPU', format: v => v.toFixed(1) + ' °C', axis: 'right' },
+    { values: cut(f.frequency_ppm), color: colours.series1, label: 'frequency', format: v => v.toFixed(3) + ' ppm' },
+    { values: cut(f.temperature_c), color: colours.series2, label: 'CPU', format: v => v.toFixed(1) + ' °C', axis: 'right' },
   ], times);
   drawHistoryChart('hist-gps', [
-    { values: cut(f.sats_used), color: colours.green, label: 'satellites used', format: v => v.toFixed(1) },
-    { values: cut(f.best_snr), color: colours.cyan, label: 'best signal', format: v => v.toFixed(0) + ' dB-Hz', axis: 'right' },
+    { values: cut(f.sats_used), color: colours.series1, label: 'satellites used', format: v => v.toFixed(1) },
+    { values: cut(f.best_snr), color: colours.series2, label: 'best signal', format: v => v.toFixed(0) + ' dB-Hz', axis: 'right' },
   ], times);
   // Traffic: the history stores counts per minute; show them per hour.
   const perHour = values => cut(values).map(v => (v == null ? null : v * 60));
   const count = v => Math.round(v).toLocaleString() + '/h';
   drawHistoryChart('hist-traffic', [
-    { values: perHour(f.ntp_requests), color: colours.cyan, label: 'requests', format: count },
-    { values: perHour(f.nts_requests), color: colours.green, label: 'NTS', format: count },
-    { values: perHour(f.ntp_dropped), color: colours.red, label: 'dropped', format: count },
+    { values: perHour(f.ntp_requests), color: colours.series1, label: 'requests', format: count },
+    { values: perHour(f.nts_requests), color: colours.series3, label: 'NTS', format: count },
+    { values: perHour(f.ntp_dropped), color: colours.series2, label: 'dropped', format: count },
   ], times);
   renderAgeing(h.ageing);
   drawHealthBand('hist-health', cut(f.health), times);
@@ -1253,7 +1216,7 @@ function renderHistory(h) {
   renderTimeAxis(times);
   const shown = times.length * h.step;
   setText('hist-note', `${first > 0 ? `${formatDuration(shown)} recorded so far, of ` : ''}${h.range}` +
-    `  ◆  each point averages ${formatDuration(h.step)}  ◆  point at a chart for values`);
+    ` · each point averages ${formatDuration(h.step)} · point at a chart for values`);
 }
 
 async function fetchHistory() {
@@ -1369,8 +1332,9 @@ function satBarsHtml(satellites) {
     const pct = Math.min(100, (ss / 50) * 100);
     const cls = s.used ? 'used' : ss >= 25 ? 'heard' : ss > 0 ? 'weak' : 'silent';
     return `<div class="sat-bar ${cls}" title="Satellite ${esc(s.prn)}: ${ss ? ss + ' dB-Hz' : 'no signal'}${s.used ? ', used in the fix' : ''}">` +
-      `<div class="sat-fill" style="height:${pct.toFixed(0)}%"></div>` +
-      `<div class="sat-ss">${ss ? Math.round(ss) : ''}</div><div class="sat-prn">${esc(s.prn)}</div></div>`;
+      `<div class="sat-track"><div class="sat-ss">${ss ? Math.round(ss) : ''}</div>` +
+      `<div class="sat-fill" style="height:${pct.toFixed(0)}%"></div></div>` +
+      `<div class="sat-prn">${esc(s.prn)}</div></div>`;
   }).join('');
 }
 
@@ -1430,7 +1394,7 @@ function drawSkymap(map) {
   const cy = h / 2;
   const r = Math.min(w, h) / 2 - 22;
   if (r <= 0) return;
-  const fill = { good: colours.green, weak: colours.amber, blocked: colours.red, unknown: colours.muted };
+  const fill = { good: colours.ok, weak: colours.alert, blocked: colours.bad, unknown: colours.muted };
   const alpha = { good: 0.55, weak: 0.5, blocked: 0.55, unknown: 0.15 };
   // Azimuth 0 is north, clockwise; canvas angles start east, so shift by 90.
   for (const c of map.cells) {
@@ -1455,8 +1419,8 @@ function drawSkymap(map) {
     g.arc(cx, cy, r * (1 - elev / 90), 0, 2 * Math.PI);
     g.stroke();
   }
-  g.fillStyle = colours.cyan;
-  g.font = "bold 11px 'Orbitron', sans-serif";
+  g.fillStyle = colours.muted;
+  g.font = `600 11px ${CANVAS_FONT}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText('N', cx, cy - r - 11);
@@ -1537,9 +1501,10 @@ function updateTabStatus(status, host) {
   const label = status || 'NO LINK';
   if (label === lastTabStatus) return;
   lastTabStatus = label;
-  document.title = `● ${label} · ${host || 'Time Server'}`;
+  const words = { OK: 'OK', DEGRADED: 'Degraded', FAULT: 'Fault' }[label] || 'No connection';
+  document.title = `● ${words} · ${host || 'Time Server'}`;
   const colours = palette();
-  const colour = label === 'OK' ? colours.green : label === 'DEGRADED' ? colours.amber : colours.red;
+  const colour = label === 'OK' ? colours.ok : label === 'DEGRADED' ? colours.warn : colours.bad;
   try {
     const c = document.createElement('canvas');
     c.width = 32;
@@ -1570,11 +1535,53 @@ document.querySelectorAll('details.collapsible').forEach(d => {
   });
 });
 
-// Redraw drawings when the colour theme changes.
+// ============================================================================
+// Colour theme: the device's own setting ("auto") unless the viewer picks
+// light or dark with the switch in the header. The choice is kept in this
+// browser; theme.js applies it before the page is first painted.
+// ============================================================================
+const THEME_KEY = 'theme';
+function themeChoice(stored) {
+  return stored === 'light' || stored === 'dark' ? stored : 'auto';
+}
+
+// Drawings take their colours from the theme, so draw them again.
+function redrawForTheme() {
+  lastTabStatus = null;
+  drawSkymap(lastSkymap);
+  if (lastHistory) renderHistory(lastHistory);
+  if (lastStatus) render(lastStatus);
+}
+
+function applyTheme(choice) {
+  const root = document.documentElement;
+  if (!root) return;
+  if (choice === 'auto') root.removeAttribute('data-theme');
+  else root.setAttribute('data-theme', choice);
+  document.querySelectorAll('#theme-switch button').forEach(button => {
+    const on = button.dataset.themeChoice === choice;
+    button.classList.toggle('active', on);
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+let savedTheme = null;
+try { savedTheme = localStorage.getItem(THEME_KEY); } catch (e) { /* private mode */ }
+applyTheme(themeChoice(savedTheme));
+document.querySelectorAll('#theme-switch button').forEach(button => {
+  button.addEventListener('click', () => {
+    const choice = themeChoice(button.dataset.themeChoice);
+    try {
+      if (choice === 'auto') localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, choice);
+    } catch (e) { /* private mode: the choice lasts until the page is closed */ }
+    applyTheme(choice);
+    redrawForTheme();
+  });
+});
 if (window.matchMedia) {
-  const scheme = window.matchMedia('(prefers-color-scheme: light)');
-  const redraw = () => { lastTabStatus = null; drawSkymap(lastSkymap); if (lastHistory) renderHistory(lastHistory); };
-  if (scheme.addEventListener) scheme.addEventListener('change', redraw);
+  const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+  if (scheme.addEventListener) scheme.addEventListener('change', redrawForTheme);
 }
 
 let prog = document.getElementById('refresh-progress');
@@ -1593,95 +1600,96 @@ function startProgress() {
 // ============================================================================
 const GLOSSARY = {
   // Header meta
-  'Status': 'TRANSMITTING means chrony has a synchronised source and is serving time. NOT SYNCED means it has none. NO LINK means this page cannot reach the dashboard server, so everything shown is old.',
+  'Status': '"Serving time" means chrony has a synchronised source and is serving time. "Not synced" means it has none. "No connection" means this page cannot reach the dashboard server, so everything shown is old.',
+  'Theme': 'Light or dark colours. Auto follows your device\'s setting. Your choice is remembered in this browser.',
   // Status tiles
-  'Server Offset': 'The last correction chrony made to the server\'s clock against its reference (GPS while it is locked). RMS below it is the typical size of recent corrections. Under 10 µs is excellent.',
-  'Error Bound': 'The most the server\'s clock could be off, by chrony\'s own accounting: the error built up since its reference (root dispersion) plus half the round trip to that reference (root delay). Microseconds on GPS; milliseconds on internet time.',
+  'Server offset': 'The last correction chrony made to the server\'s clock against its reference (GPS while it is locked). RMS below it is the typical size of recent corrections. Under 10 µs is excellent.',
+  'Error bound': 'The most the server\'s clock could be off, by chrony\'s own accounting: the error built up since its reference (root dispersion) plus half the round trip to that reference (root delay). Microseconds on GPS; milliseconds on internet time.',
   'On GPS (24 h)': 'Share of the last 24 hours the server was disciplined by GPS (stratum 1), from the history recorded each minute, with the number of outages and the longest. Minutes when nothing was recorded count neither way.',
-  'Your Clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
+  'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
   // GPS
-  'Satellites Now': 'The satellites the receiver lists right now, placed where they are in the sky: the centre is straight up, the outer ring is the horizon, north is at the top. Green ones are used for the position and time fix.',
+  'Satellites now': 'The satellites the receiver lists right now, placed where they are in the sky: the centre is straight up, the outer ring is the horizon, north is at the top. Green ones are used for the position and time fix.',
   'Signal strength': 'Signal strength of each satellite in dB-Hz, labelled with its number. Above about 35 is good, around 25 is marginal, below 20 is usually too weak to use. Green bars are satellites in the fix.',
-  'Sky Visibility (last weeks)': 'Where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
+  'Sky visibility (last weeks)': 'Where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 
   // Network and details
   'Agreement': 'Where each source puts the time compared with this server\'s clock: the dot is its offset, the line its error margin. The scale is even in powers of ten (centre 0, halfway out 10 µs, edge 100 ms) so nanoseconds and milliseconds fit on one bar. Green under 10 µs, cyan under 1 ms, red above.',
   'Skew': 'How uncertain chrony\'s estimate of the crystal\'s rate error is, in ppm. Small means chrony knows the rate well; it grows after a restart or when the reference changes.',
-  'Data Collected': 'When the server collected the data shown on this page (UTC). It refreshes every few seconds.',
+  'Data collected': 'When the server collected the data shown on this page (UTC). It refreshes every few seconds.',
 
 
-  // GPS Subsystem
-  'Fix Mode': '3D means latitude, longitude, and altitude are all being computed. 2D means altitude is unavailable. No Fix means the receiver cannot solve a position.',
-  'Satellites Locked / Visible': 'Locked: satellites actively being used in the time/position solution. Visible: total satellites the receiver can see in the sky.',
+  // GPS receiver
+  'Fix mode': '3D means latitude, longitude, and altitude are all being computed. 2D means altitude is unavailable. No Fix means the receiver cannot solve a position.',
+  'Satellites used / visible': 'Used: satellites actively being used in the time/position solution. Visible: total satellites the receiver can see in the sky.',
   'Best SNR (dB-Hz)': 'Signal-to-noise ratio of the strongest satellite signal. Higher is better. Values above 40 dB-Hz indicate excellent reception.',
   'HDOP': 'Horizontal Dilution of Precision. A geometric quality factor for the horizontal position fix. Lower is better: <1 is ideal, 1-2 is excellent, 2-5 is good, >5 is poor.',
   'PDOP': 'Position Dilution of Precision. Combines horizontal and vertical geometry. Lower means the satellites are well-distributed for an accurate 3D fix.',
   'Position': 'Where the antenna is, as the GPS works it out (latitude, longitude). Shown only to viewers on the local network, so the public page does not give away where the server is.',
   'Altitude': 'Height above mean sea level as the GPS reports it. Less accurate than the horizontal position because of the satellites\' geometry.',
-  'Time Since Lock': 'How long the receiver has held a fix without a break, as tracked by this dashboard (checked every 10 seconds). A leading ">" means the fix was already there when the dashboard started, so the true figure is longer.',
+  'Fix held for': 'How long the receiver has held a fix without a break, as tracked by this dashboard (checked every 10 seconds). A leading ">" means the fix was already there when the dashboard started, so the true figure is longer.',
 
   // Offset / Stratum / Frequency
-  'NTP Stratum': 'Stratum number assigned to packets your server sends out. Lower means closer to the time source. 1 is the lowest a server can advertise.',
-  'Crystal Rate Error': 'How fast or slow the Pi\'s own crystal runs, in parts per million, before correction. A few ppm is normal: chrony measures it against GPS and cancels it, so the served time is not affected.',
+  'NTP stratum': 'Stratum number assigned to packets your server sends out. Lower means closer to the time source. 1 is the lowest a server can advertise.',
+  'Crystal rate error': 'How fast or slow the Pi\'s own crystal runs, in parts per million, before correction. A few ppm is normal: chrony measures it against GPS and cancels it, so the served time is not affected.',
 
   // PPS card
-  'PPS Discipline (recent samples)': 'A sparkline of recent Pulse-Per-Second samples from the GPS receiver. Tighter clustering means more stable hardware timing.',
+  'PPS offset (recent samples)': 'A sparkline of recent Pulse-Per-Second samples from the GPS receiver. Tighter clustering means more stable hardware timing.',
   'Min': 'Smallest (most negative or zero) sample value in the recent PPS history.',
   'Max': 'Largest sample value in the recent PPS history.',
   'Range': 'Difference between Min and Max. A small range indicates a stable PPS source.',
   'Sample count': 'Number of recent PPS samples included in this view.',
-  'PPS IRQ Total': 'Total count of PPS hardware interrupts received since boot. One pulse per second when GPS is locked.',
+  'PPS interrupts': 'Total count of PPS hardware interrupts received since boot. The GPS sends pulses only while it has a fix.',
 
   // History
   'History': 'One sample is recorded every minute and kept for 30 days. Each point on a chart is the average over a slice of the chosen range; gaps mean nothing was recorded (the dashboard or the Pi was down).',
   'Clock offset': 'PPS: how far each GPS pulse was from the system clock. Clock correction: the adjustment chrony made at each update. Both should hover around zero.',
   'Frequency and temperature': 'How fast the uncorrected crystal runs (chrony cancels this) next to the CPU temperature. The frequency follows temperature; this is what temperature compensation removes.',
   'GPS reception': 'Satellites in the fix and the strongest signal among them. A falling signal warns of a lost fix before it happens.',
-  'Health': 'The dashboard status over time: green OK, yellow DEGRADED, red FAULT.',
+  'Health': 'The dashboard status over time: green OK, amber degraded, red fault.',
   'Client traffic': 'NTP requests per hour, how many were NTS-authenticated, and how many were dropped by the rate limits or access rules.',
   'Crystal ageing (last 30 days)': 'Each point is one day: the clock crystal\'s frequency error, corrected to a fixed temperature using the temperature effect measured from the same data. What is left changes slowly as the crystal ages; the trend is how fast.',
   'Link': 'The network interface carrying this server\'s traffic: Ethernet (the cable), or Wi-Fi with its signal strength. Over Ethernet clients get time good to tens of microseconds; over Wi-Fi, to milliseconds.',
-  'NTS Certificate': 'When the TLS certificate used for NTS (authenticated time) expires. It must be renewed before then; the status turns DEGRADED three weeks ahead.',
+  'NTS certificate': 'When the TLS certificate used for NTS (authenticated time) expires. It must be renewed before then; the status turns to degraded three weeks ahead.',
 
   // Tracking detail
-  'Tracking Detail': 'Detailed metrics from "chronyc tracking" describing your synchronization state.',
+  'Tracking': 'Detailed metrics from "chronyc tracking" describing your synchronization state.',
   'Reference ID': 'Identifier of the time source chrony is currently using. For GPS this is typically a refclock name like "GPS" or "PPS".',
-  'Ref Time (UTC)': 'The UTC timestamp of the most recent measurement from the reference clock.',
-  'Update Interval': 'How often chrony updates its estimate of the system clock, in seconds.',
-  'Root Delay': 'Total round-trip network delay to the stratum 0 reference. For GPS-disciplined clocks this is effectively zero.',
-  'Root Dispersion': 'Accumulated maximum error estimate up the stratum chain. Bounds how wrong your time could plausibly be.',
-  'Residual Freq': 'The portion of frequency error chrony has not yet corrected. Approaches zero as the loop converges.',
+  'Reference time (UTC)': 'The UTC timestamp of the most recent measurement from the reference clock.',
+  'Update interval': 'How often chrony updates its estimate of the system clock, in seconds.',
+  'Root delay': 'Total round-trip network delay to the stratum 0 reference. For GPS-disciplined clocks this is effectively zero.',
+  'Root dispersion': 'Accumulated maximum error estimate up the stratum chain. Bounds how wrong your time could plausibly be.',
+  'Residual frequency': 'The portion of frequency error chrony has not yet corrected. Approaches zero as the loop converges.',
   'Activity': 'Counts of NTP sources by state: online, offline, burst-in-progress, etc.',
 
-  // Hardware vitals
-  'Hardware Vitals': 'System-level metrics about the machine running chrony.',
+  // Hardware
+  'Hardware': 'System-level metrics about the machine running chrony.',
   'Hostname': 'The machine name as reported by the kernel.',
-  'IP Address': 'Primary network interface IP address.',
-  'Core Temperature': 'Current CPU package temperature. Higher temperatures can affect oscillator stability.',
+  'IP address': 'Primary network interface IP address.',
+  'CPU temperature': 'Current CPU package temperature. Higher temperatures can affect oscillator stability.',
   'Memory': 'RAM usage on the server.',
-  'Load Average': 'System load over 1, 5, and 15 minute windows. Values below your core count are healthy.',
-  'System Uptime': 'How long the OS has been running since the last boot.',
-  'Isolated Cores': 'CPU cores reserved via isolcpus for time-critical tasks, kept off the general scheduler.',
-  'Leap Data Expiry': 'Date by which the current leap-second table will need updating. Stale leap data can introduce errors.',
+  'Load average': 'System load over 1, 5, and 15 minute windows. Values below your core count are healthy.',
+  'Uptime': 'How long the OS has been running since the last boot.',
+  'Isolated cores': 'CPU cores reserved via isolcpus for time-critical tasks, kept off the general scheduler.',
+  'Leap data expiry': 'Date by which the current leap-second table will need updating. Stale leap data can introduce errors.',
 
   // CPU
-  'CPU Core Utilization': 'Per-core CPU usage. Spikes on isolated cores can affect timestamping precision.',
+  'CPU use per core': 'Per-core CPU usage. Spikes on isolated cores can affect timestamping precision.',
 
   // NTP service
-  'NTP Service Statistics': 'Aggregate counts of NTP and command packets handled by chrony since startup.',
-  'NTP Packets Received': 'Total NTP queries answered since chrony started.',
-  'NTP Packets Dropped': 'NTP queries refused due to rate limiting, access control, or malformed packets.',
-  'Command Packets Received': 'chronyc administrative commands received over the local socket.',
-  'Command Packets Dropped': 'Administrative commands rejected, usually due to permission rules.',
-  'Client Log Records Dropped': 'Per-client tracking entries that overflowed the log buffer. High values may indicate many distinct clients.',
+  'NTP service': 'Aggregate counts of NTP and command packets handled by chrony since startup.',
+  'NTP packets received': 'Total NTP queries answered since chrony started.',
+  'NTP packets dropped': 'NTP queries refused due to rate limiting, access control, or malformed packets.',
+  'Command packets received': 'chronyc administrative commands received over the local socket.',
+  'Command packets dropped': 'Administrative commands rejected, usually due to permission rules.',
+  'Client log records dropped': 'Per-client tracking entries that overflowed the log buffer. High values may indicate many distinct clients.',
 
   // Cards / section titles
-  'GPS Subsystem': 'Live status of the GPS receiver and the satellites it can see.',
-  "This Server's Time Around the World": 'The server\'s clock shown in other time zones. It is the server\'s time, corrected for the network delay to your browser, not your device\'s clock.',
-  'Time Sources': 'List of upstream time references chrony is comparing against. For a stratum 1 server, refclocks (GPS, PPS) appear here.',
-  'Source Statistics': 'Long-term statistics for each source: sample counts, frequency, offset, and standard deviation.',
-  'Connected Clients': 'Devices currently being served NTP time by this node.',
+  'GPS receiver': 'Live status of the GPS receiver and the satellites it can see.',
+  "This server's time around the world": 'The server\'s clock shown in other time zones. It is the server\'s time, corrected for the network delay to your browser, not your device\'s clock.',
+  'Time sources': 'List of upstream time references chrony is comparing against. For a stratum 1 server, refclocks (GPS, PPS) appear here.',
+  'Source statistics': 'Long-term statistics for each source: sample counts, frequency, offset, and standard deviation.',
+  'Clients': 'Devices currently being served NTP time by this node.',
 
   // Time Sources table headers
   'State': 'synced: the source chrony follows. silent: still selected but no longer answering. combined / not combined: used, or only compared. unreachable, unusable, false ticker, too variable: not trusted right now. noselect: configured never to be followed (NMEA here only numbers the PPS pulses).',
@@ -1696,14 +1704,14 @@ const GLOSSARY = {
   // Source stats table headers
   'Samples (NP/NR)': 'Number of points used (NP) and runs (NR) in the regression analysis for this source.',
   'Span': 'Time span covered by the samples used in the regression, in seconds.',
-  'Freq Skew': 'Estimated uncertainty in the frequency estimate, in ppm.',
-  'Std Dev': 'Standard deviation of the measurements, indicating consistency.',
+  'Frequency skew': 'Estimated uncertainty in the frequency estimate, in ppm.',
+  'Std dev': 'Standard deviation of the measurements, indicating consistency.',
 
   // Clients table headers
   'Client': 'Hostname or IP of the connecting NTP client.',
-  'NTP Requests': 'Total queries received from this client.',
+  'NTP requests': 'Total queries received from this client.',
   'Drops': 'Queries from this client that were dropped (e.g., rate-limited).',
-  'Last Query': 'Time since the last query from this client.',
+  'Last query': 'Time since the last query from this client.',
 };
 
 let _tipPop = null;
@@ -1755,7 +1763,7 @@ function attachTooltips(root) {
     if (el.dataset.tipBound) return;
     // An element can name its explanation (data-tip-key) when its text
     // changes or carries extra words; otherwise its text is the key, without
-    // any leading symbol such as the \u25BA marker.
+    // any leading symbol.
     const text = el.dataset.tipKey || (el.textContent || '').trim().replace(/^[^A-Za-z0-9]+/, '');
     if (!text) return;
     const def = GLOSSARY[text];
@@ -1798,6 +1806,7 @@ async function fetchData() {
     document.body.classList.remove('loading');
     if (first) { requestAnimationFrame(resizeCanvas); }
     linkLost = false;
+    lastStatus = data;
     render(data);
     lastGoodAt = performance.now();
     attachTooltips();

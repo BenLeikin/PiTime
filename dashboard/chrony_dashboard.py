@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Chrony GPS Time Server Dashboard - Space-Age Edition
+Chrony GPS Time Server Dashboard
 
 Direct TCP query to gpsd (works regardless of service user).
-NASA/JPL-inspired mission control aesthetic.
+Plain, utilitarian page with light and dark themes.
 
 The page itself lives next to this file in static/ (index.html,
-dashboard.css, dashboard.js); this file is the server and the data collectors.
+dashboard.css, dashboard.js, theme.js); this file is the server and the data collectors.
 
 Usage:
     python3 chrony_dashboard.py [--port 8080] [--bind 0.0.0.0]
@@ -1034,7 +1034,7 @@ def get_network_link(route="/proc/net/route", wireless="/proc/net/wireless",
 
 
 def get_system_info():
-    """Host facts for the header and the Hardware Vitals panel."""
+    """Host facts for the header and the Hardware panel."""
     hostname = socket.gethostname()
     try:
         # Connecting a UDP socket sends nothing; it only makes the kernel pick
@@ -1661,7 +1661,6 @@ SECURITY_HEADERS = {
         "script-src 'self'; "
         # 'unsafe-inline' is for style="" attributes (bar widths and the like).
         "style-src 'self' 'unsafe-inline'; "
-        "font-src 'self'; "
         "img-src 'self' data:; "
         "connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -1671,19 +1670,15 @@ SECURITY_HEADERS = {
 
 # ============================================================================
 # The page: static/index.html plus the stylesheet and script it links to.
-# All three are read once at startup and kept in memory, plain and gzipped.
+# All are read once at startup and kept in memory, plain and gzipped.
 # ============================================================================
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-FONT_FILES = {
-    # Served from the Pi so viewers' browsers do not contact Google. Both
-    # fonts are under the SIL Open Font License (licences next to them).
-    "/static/fonts/orbitron-latin.woff2": "fonts/orbitron-latin.woff2",
-    "/static/fonts/space-mono-400-latin.woff2": "fonts/space-mono-400-latin.woff2",
-    "/static/fonts/space-mono-700-latin.woff2": "fonts/space-mono-700-latin.woff2",
-}
+# The page uses the viewer's system fonts, so there are no font files.
 STATIC_FILES = {
     "/static/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
     "/static/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+    # Sets the saved light/dark theme before the page is painted.
+    "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
 }
 ASSETS = {}   # URL path -> {"body", "gzip", "type", "version"}
 PAGE = {}     # {"body", "gzip"} for index.html
@@ -1719,16 +1714,6 @@ def load_page(hostname=None, tz=None, static_dir=STATIC_DIR):
         ASSETS[url] = {"body": body, "gzip": gzip.compress(body, 9),
                        "type": content_type, "version": version}
         versions[filename] = version
-    for url, filename in FONT_FILES.items():
-        try:
-            with open(os.path.join(static_dir, filename), "rb") as f:
-                body = f.read()
-        except OSError as e:
-            warn("fonts", f"font {filename} missing, the page falls back to system fonts: {e}")
-            continue
-        # woff2 is already compressed; no gzip copy.
-        ASSETS[url] = {"body": body, "gzip": body, "type": "font/woff2",
-                       "version": None, "font": True}
     with open(os.path.join(static_dir, "index.html"), encoding="utf-8") as f:
         html = f.read()
     html = (html
@@ -1736,13 +1721,14 @@ def load_page(hostname=None, tz=None, static_dir=STATIC_DIR):
             .replace("{timezone}", html_escape(tz or detect_timezone(), quote=True))
             .replace("{version}", __version__)
             .replace("{css_version}", versions["dashboard.css"])
-            .replace("{js_version}", versions["dashboard.js"]))
+            .replace("{js_version}", versions["dashboard.js"])
+            .replace("{theme_version}", versions["theme.js"]))
     body = html.encode()
     PAGE.update(body=body, gzip=gzip.compress(body, 9))
 
 
 class Handler(BaseHTTPRequestHandler):
-    """Serves the page, its two assets and the JSON API, and nothing else."""
+    """Serves the page, its assets and the JSON API, and nothing else."""
     # Drop idle or slow connections instead of tying up a thread forever.
     timeout = 15
     server_version = "chrony-dashboard"
@@ -1844,9 +1830,6 @@ class Handler(BaseHTTPRequestHandler):
             asset = ASSETS[path]
             # Only the URL the page links to (with its version) is cacheable
             # for good; anything else must be revalidated.
-            if asset.get("font"):
-                self._send(200, asset["body"], asset["type"], cache="public, max-age=2592000")
-                return
             current = parse_qs(url.query).get("v", [""])[0] == asset["version"]
             self._send_compressible(
                 asset, asset["type"],
@@ -1871,7 +1854,7 @@ def _stop_on_sigterm(signum, frame):
 
 def main():
     """Parse the command line and serve until interrupted."""
-    parser = argparse.ArgumentParser(description="Chrony GPS Dashboard - Space-Age")
+    parser = argparse.ArgumentParser(description="Chrony GPS Dashboard")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--bind", default="0.0.0.0")

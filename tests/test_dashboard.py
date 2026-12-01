@@ -996,13 +996,18 @@ class HttpTests(unittest.TestCase):
         self.assertIn('data-timezone="Europe/Berlin"', page)
         self.assertIn(f"dashboard v{cd.__version__}", page)
         for placeholder in ("{hostname}", "{timezone}", "{css_version}", "{js_version}",
-                            "{version}"):
+                            "{theme_version}", "{version}"):
             self.assertNotIn(placeholder, page)
         self.assertNotIn("<script>", page)                  # no inline script
         csp = headers["Content-Security-Policy"]
         self.assertIn("script-src 'self';", csp)
         version = cd.ASSETS["/static/dashboard.js"]["version"]
         self.assertIn(f"/static/dashboard.js?v={version}", page)
+        # The saved theme is applied by a script in the head, before the
+        # stylesheet paints anything.
+        theme = cd.ASSETS["/static/theme.js"]["version"]
+        self.assertIn(f"/static/theme.js?v={theme}", page)
+        self.assertLess(page.index("/static/theme.js"), page.index("<body"))
 
     def test_assets(self):
         version = cd.ASSETS["/static/dashboard.css"]["version"]
@@ -1032,15 +1037,14 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(json.loads(body)["step"], 7 * 86400 / 360)
             self.assertEqual(self.get("/api/history?range=1y")[0], 400)
 
-    def test_fonts_are_served_from_here(self):
-        status, headers, body = self.get("/static/fonts/space-mono-400-latin.woff2")
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["Content-Type"], "font/woff2")
-        self.assertIn("max-age", headers["Cache-Control"])
-        self.assertEqual(body[:4], b"wOF2")
-        self.assertEqual(self.get("/static/fonts/../dashboard.js")[0], 404)
+    def test_page_needs_no_fonts_from_anywhere(self):
+        # System fonts only: nothing to fetch from this server or another.
+        self.assertEqual(self.get("/static/fonts/space-mono-400-latin.woff2")[0], 404)
+        css = cd.ASSETS["/static/dashboard.css"]["body"].decode()
+        self.assertNotIn("@font-face", css)
+        self.assertNotIn("url(", css)
         csp = self.get("/")[1]["Content-Security-Policy"]
-        self.assertIn("font-src 'self'", csp)
+        self.assertIn("default-src 'self'", csp)
         self.assertNotIn("googleapis", csp)
         self.assertNotIn("gstatic", csp)
 

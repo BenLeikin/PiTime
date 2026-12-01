@@ -218,8 +218,8 @@ test('render fills the tables and escapes what remote hosts control', () => {
   assert.ok(!rows.includes('<img'));
   assert.ok(rows.includes('state-not-combined'));
   assert.ok(elements['clients-body'].innerHTML.includes('192.168.1.20'));
-  assert.strictEqual(elements['status-text'].textContent, '◆ NOMINAL ▸ LOCKED & SERVING');
-  assert.strictEqual(elements['tx-indicator'].textContent, 'TRANSMITTING');
+  assert.strictEqual(elements['status-text'].textContent, 'OK: synced and serving time');
+  assert.strictEqual(elements['tx-indicator'].textContent, 'Serving time');
   assert.strictEqual(elements['clients-note'].hidden, true);
 });
 
@@ -231,7 +231,7 @@ test('render shows faults, lost fixes and the public-viewer note', () => {
            last_fix: 800, fix_mode: 'no fix', sats_used: 0, sats_visible: 0, satellites: [] },
     redacted: true,
   }));
-  assert.strictEqual(elements['tx-indicator'].textContent, 'NOT SYNCED');
+  assert.strictEqual(elements['tx-indicator'].textContent, 'Not synced');
   assert.strictEqual(elements['status-issues'].textContent, 'No synced source');
   assert.match(elements['g-fix-age'].textContent, /^no fix for 5m/);   // epoch 1100 - 800
   assert.strictEqual(elements['clients-note'].hidden, false);
@@ -327,11 +327,11 @@ test('link, expiry and GPS-lost display', () => {
   page.renderHoldover({ on_gps: false, since: 900, since_exact: true, last_on_gps: 880,
                         reference: 'A29FC87B (162.159.200.123)', error_bound_s: 0.013 }, 1000);
   assert.strictEqual(elements['holdover-banner'].hidden, false);
-  assert.match(elements['holdover-text'].textContent, /ON INTERNET TIME/);
+  assert.match(elements['holdover-text'].textContent, /on internet time/);
   assert.match(elements['holdover-detail'].textContent, /last on GPS 2m 0s ago.*162\.159\.200\.123.*±13\.000 ms/);
   page.renderHoldover({ on_gps: false, since: 900, since_exact: false, last_on_gps: null,
                         reference: '7F7F0101 ()', error_bound_s: null }, 1000);
-  assert.match(elements['holdover-text'].textContent, /FREE-RUNNING/);
+  assert.match(elements['holdover-text'].textContent, /free-running/);
   assert.match(elements['holdover-detail'].textContent, /^over 1m 40s without GPS$/);
 });
 
@@ -399,4 +399,19 @@ test('history starts at the first sample and labels time in the server zone', ()
   // 12:00 UTC is 13:00 in Berlin (the test page's zone) in winter.
   assert.strictEqual(page.timeLabel(Date.UTC(2026, 10, 26, 12, 0) / 1000, 3600), '13:00');
   assert.strictEqual(page.timeLabel(Date.UTC(2026, 10, 26, 12, 0) / 1000, 7 * 86400), 'Nov 26');
+});
+
+test('theme: only light and dark are choices, anything else follows the device', () => {
+  const { page } = loadPage();
+  assert.strictEqual(page.themeChoice('light'), 'light');
+  assert.strictEqual(page.themeChoice('dark'), 'dark');
+  for (const stored of [null, undefined, '', 'auto', 'sepia']) {
+    assert.strictEqual(page.themeChoice(stored), 'auto');
+  }
+  // Drawings take their colours from the theme; every one has a fallback.
+  const colours = page.palette();
+  for (const name of ['accent', 'ok', 'warn', 'alert', 'bad', 'series1', 'series2', 'series3',
+                      'text', 'muted', 'grid', 'surface']) {
+    assert.ok(colours[name], name);
+  }
 });
