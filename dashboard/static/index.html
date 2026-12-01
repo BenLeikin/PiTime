@@ -29,6 +29,7 @@
       <div class="lt-value">
         <span id="lt-hms">--:--:--</span><span class="lt-ms" id="lt-ms">.000</span><span class="lt-ms lt-dim" id="lt-ms-dim"></span><span class="lt-fine lt-dim" id="lt-fine" aria-hidden="true"></span>
       </div>
+      <div class="face" id="face" hidden></div>
       <div class="lt-date" id="lt-date">&mdash;</div>
       <div class="lt-device" id="lt-device">checking your clock&hellip;</div>
     </div>
@@ -41,6 +42,14 @@
           <button type="button" data-theme-choice="auto" class="active" aria-pressed="true">Auto</button>
           <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
           <button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
+      </dd>
+      <dt>Sound</dt>
+      <dd>
+        <div class="theme-switch" id="sound-switch" role="group" aria-label="Clock sound">
+          <button type="button" data-sound="off" class="active" aria-pressed="true">Off</button>
+          <button type="button" data-sound="tick" aria-pressed="false">Tick</button>
+          <button type="button" data-sound="pips" aria-pressed="false">Pips</button>
         </div>
       </dd>
     </dl>
@@ -110,6 +119,12 @@
             <canvas id="skyview-canvas" role="img" aria-label="The satellites the GPS receiver sees"></canvas>
             <div class="chart-tip" id="sky-tip"></div>
           </div>
+          <div class="sky-replay">
+            <button type="button" id="replay-play" aria-label="Play the last day">&#9654;</button>
+            <input type="range" id="replay-slider" min="0" max="360" value="360" step="1" aria-label="Replay the last day">
+            <span id="replay-label">now</span>
+            <button type="button" id="replay-live" hidden>Back to now</button>
+          </div>
           <div class="sky-legend" id="sky-legend"></div>
           <div class="sky-legend" id="skymap-legend-row">
             <span data-tip-key="Sky visibility (last weeks)">Reception over the last weeks</span>
@@ -129,6 +144,14 @@
             <div class="stat-row"><span class="stat-key">Position</span><span class="stat-val" id="g-pos">—</span></div>
             <div class="stat-row"><span class="stat-key">Altitude</span><span class="stat-val" id="g-alt">—</span></div>
             <div class="stat-row"><span class="stat-key">Fix held for</span><span class="stat-val" id="g-fix-age">—</span></div>
+            <div class="stat-row"><span class="stat-key">Antenna score</span><span class="stat-val" id="g-score">—</span></div>
+          </div>
+          <div class="card">
+            <div class="card-title">Sky forecast (next 24 h)</div>
+            <div class="chart-box"><svg class="history-chart forecast-chart" id="forecast-chart" preserveAspectRatio="none" role="img"></svg></div>
+            <div class="history-legend" id="forecast-chart-legend"></div>
+            <div class="history-axis" id="forecast-axis"></div>
+            <div class="note" id="forecast-note">&mdash;</div>
           </div>
           <div class="card">
             <div class="card-title">PPS offset (recent samples)</div>
@@ -139,6 +162,39 @@
             <div class="stat-row"><span class="stat-key">Sample count</span><span class="stat-val" id="pps-count">—</span></div>
             <div class="stat-row"><span class="stat-key">PPS interrupts</span><span class="stat-val" id="pps-irq">—</span></div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="sec-stability">
+      <h2 class="section-heading" id="sec-stability"><span>Clock stability</span></h2>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">Allan deviation (against GPS)</div>
+          <div class="chart-box"><svg class="stability-chart" id="adev-chart" role="img"></svg></div>
+          <div class="note" id="adev-note">&mdash;</div>
+        </div>
+        <div class="card">
+          <div class="card-title">If GPS were lost now</div>
+          <div class="stat-row"><span class="stat-key">After 1 hour</span><span class="stat-val" id="hold-1h">—</span></div>
+          <div class="stat-row"><span class="stat-key">After 6 hours</span><span class="stat-val" id="hold-6h">—</span></div>
+          <div class="stat-row"><span class="stat-key">After a day</span><span class="stat-val" id="hold-24h">—</span></div>
+          <div class="note" id="hold-note">&mdash;</div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">PPS offset spread (24 h)</div>
+          <div class="chart-box"><svg class="stability-chart short" id="hist-chart" role="img"></svg></div>
+          <div class="stat-row"><span class="stat-key">Typical size (RMS)</span><span class="stat-val" id="spread-rms">—</span></div>
+          <div class="stat-row"><span class="stat-key">95% within</span><span class="stat-val" id="spread-p95">—</span></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Crystal against temperature</div>
+          <div class="chart-box"><svg class="stability-chart short" id="temp-chart" role="img"></svg></div>
+          <div class="stat-row"><span class="stat-key">Crystal's temperature effect</span><span class="stat-val" id="temp-slope">—</span></div>
+          <div class="stat-row"><span class="stat-key">Left after compensation</span><span class="stat-val" id="temp-left">—</span></div>
         </div>
       </div>
     </section>
@@ -213,6 +269,9 @@
       <div class="card full">
         <div class="card-title">Clients</div>
         <div class="clients-summary" id="clients-summary">&mdash;</div>
+        <div class="stat-row"><span class="stat-key">Requests per second</span><span class="stat-val" id="cl-rate">—</span></div>
+        <div class="stat-row"><span class="stat-key">Using NTS (24 h)</span><span class="stat-val" id="cl-nts">—</span></div>
+        <div class="stat-row"><span class="stat-key">Busiest clients</span><span class="stat-val" id="cl-busiest">—</span></div>
         <details class="collapsible" id="clients-details">
           <summary>All clients</summary>
           <div class="tbl-wrap">
@@ -225,9 +284,21 @@
         <div id="clients-note" class="note" hidden>Addresses are shortened for viewers outside the server's own network.</div>
       </div>
 
+      <div class="card full" id="use-card" hidden>
+        <div class="card-title">Use this server</div>
+        <div class="note" id="use-note"></div>
+        <div id="use-lines"></div>
+      </div>
+
       <div class="card full">
         <div class="card-title">This server's time around the world</div>
         <div class="world-clock" id="world-clock">—</div>
+      </div>
+
+      <div class="card full">
+        <div class="card-title">Time scales</div>
+        <div class="world-clock" id="time-scales">—</div>
+        <div class="note" id="time-scales-note">&mdash;</div>
       </div>
     </section>
 
@@ -309,6 +380,12 @@
 
 </div>
 
+<div class="range-buttons face-switch" id="face-switch" role="group" aria-label="Clock face">
+  <button type="button" data-face="digital" class="active" aria-pressed="true">Digital</button>
+  <button type="button" data-face="analogue" aria-pressed="false">Analogue</button>
+  <button type="button" data-face="flip" aria-pressed="false">Flip</button>
+  <button type="button" data-face="binary" aria-pressed="false">Binary</button>
+</div>
 <a href="?" class="display-exit" id="display-exit">Exit wall display</a>
 
 <script src="/static/dashboard.js?v={js_version}"></script>

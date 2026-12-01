@@ -474,6 +474,19 @@ header {
 .skyview-header { flex-wrap: wrap; }
 .skyview-meta { margin-right: auto; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 
+/* Replay of the last day: play, a slider whose right end is now, the moment shown. */
+.sky-replay {
+  display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 1.1rem 0;
+  font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.sky-replay input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.sky-replay button, .use-row button {
+  font: inherit; font-size: 0.75rem; color: var(--text); background: var(--surface-2);
+  border: 1px solid var(--border-strong); border-radius: 6px; padding: 0.1rem 0.55rem; cursor: pointer;
+}
+.sky-replay button:hover, .use-row button:hover { color: var(--heading); border-color: var(--accent); }
+#replay-label { min-width: 3.5em; text-align: right; white-space: nowrap; }
+
 /* The picture and the readout for the satellite pointed at. */
 .sky-box { position: relative; }
 .sky-legend {
@@ -538,6 +551,11 @@ header {
   margin-top: 0.7rem; font-variant-numeric: tabular-nums;
 }
 .history-note { font-size: 0.75rem; color: var(--muted); margin-top: 0.45rem; text-align: center; }
+
+/* Clock stability charts and the sky forecast */
+.stability-chart { width: 100%; height: 200px; display: block; }
+.stability-chart.short { height: 130px; margin-bottom: 0.3rem; }
+.forecast-chart { height: 90px; }
 
 /* Axes, crosshair, readout */
 .chart-box { position: relative; }
@@ -604,6 +622,24 @@ tbody td { padding: 0.45rem 0.7rem; color: var(--text); }
 .clients-summary { font-size: 0.8125rem; color: var(--text); margin: 0 0 0.5rem; }
 .empty { color: var(--muted); padding: 1rem; }
 .note { font-size: 0.75rem; color: var(--muted); margin-top: 0.7rem; }
+
+/* Use this server: one line to paste for each kind of client */
+.use-row {
+  display: grid; grid-template-columns: 11rem minmax(0, 1fr) auto; gap: 0.2rem 0.75rem; align-items: center;
+  padding: 0.4rem 0; border-bottom: 1px solid var(--border); font-size: 0.8rem;
+}
+.use-row:last-child { border-bottom: none; }
+.use-system { color: var(--muted); }
+.use-row code {
+  font-family: var(--mono); font-size: 0.78rem; color: var(--heading); background: var(--surface-2);
+  border-radius: 4px; padding: 0.15rem 0.4rem; overflow-x: auto; white-space: nowrap;
+}
+.use-where { grid-column: 2 / -1; font-size: 0.75rem; color: var(--muted); }
+@media (max-width: 600px) {
+  .use-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .use-system { grid-column: 1 / -1; }
+  .use-where { grid-column: 1 / -1; }
+}
 
 /* The server's time in other zones */
 .world-clock {
@@ -749,6 +785,42 @@ body.display-mode .fun-fact,
 body.display-mode footer,
 body.display-mode .section-heading,
 body.display-mode .skip-link { display: none; }
+/* Clock faces. Digital is the usual clock; the others replace its digits. */
+.face-switch { display: none; }
+body.display-mode .face-switch { display: inline-flex; position: fixed; left: 1rem; bottom: 1rem; opacity: 0.7; }
+body.display-mode .face-switch:hover { opacity: 1; }
+body.display-mode.face-other .lt-value { display: none; }
+.face { display: none; }
+body.display-mode .face:not([hidden]) { display: flex; justify-content: center; margin: 0.5rem 0 1rem; }
+.face-analogue svg { width: min(44vh, 70vw); height: min(44vh, 70vw); }
+.face-analogue .dial { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.5; }
+.face-analogue .mark { stroke: var(--muted); stroke-width: 0.8; }
+.face-analogue .hour-mark { stroke: var(--heading); stroke-width: 2.2; }
+.face-analogue .hand { stroke: var(--heading); stroke-linecap: round; }
+.face-analogue .hand.hour { stroke-width: 5; }
+.face-analogue .hand.minute { stroke-width: 3.2; }
+.face-analogue .hand.second { stroke: var(--bad); stroke-width: 1.4; }
+.face-analogue .hub { fill: var(--bad); }
+.face-flip { gap: 1.5vw; }
+.flip-pair { display: inline-flex; gap: 0.5vw; }
+.flip-card {
+  font-family: var(--mono); font-weight: 700; font-size: clamp(2.5rem, 11vw, 11rem); line-height: 1.25;
+  color: var(--heading); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 0.08em; padding: 0 0.12em; position: relative; font-variant-numeric: tabular-nums;
+}
+/* The split across the middle of each card. */
+.flip-card::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2px; background: var(--bg);
+}
+.face-binary { gap: 1.6vw; }
+.bin-col { display: inline-flex; flex-direction: column; gap: 1.6vw; }
+.bin-col.gap { margin-left: 2.4vw; }
+.bin-dot {
+  width: clamp(1.2rem, 4.5vw, 4rem); height: clamp(1.2rem, 4.5vw, 4rem); border-radius: 50%;
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+}
+.bin-dot.on { background: var(--accent); border-color: var(--accent); }
+
 body.display-mode .wrap { max-width: none; min-height: 100vh; display: flex; flex-direction: column; justify-content: center; }
 body.display-mode header { display: block; text-align: center; padding: 2rem 0 1rem; border: none; background: none; }
 body.display-mode .local-time-block { border: none; margin: 0 auto 3rem; padding: 0; width: auto; }

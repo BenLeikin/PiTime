@@ -186,7 +186,7 @@ sudo password. Config files are backed up on the Pi as
 ```
 python3 chrony_dashboard.py [--port 8080] [--bind 0.0.0.0] [--pps-refid PPS]
                            [--cache-ttl 2] [--trusted-proxy IP]... [--timezone NAME]
-                           [--version]
+                           [--ntp-name NAME] [--version]
 ```
 
 The service takes its site options from `DASHBOARD_OPTS` in
@@ -197,7 +197,17 @@ The service takes its site options from `DASHBOARD_OPTS` in
   all viewers for `--cache-ttl` seconds.
 - `GET /api/skymap` returns the sky visibility grid: for each 10-degree cell,
   how often satellites passed through it and how often they were heard.
+- `GET /api/trails` returns each satellite's last two hours in the sky, and
+  `GET /api/replay` the last day, for the satellites card.
+- `GET /api/stability` returns what the clock stability section shows: Allan
+  deviation against GPS, the spread of PPS offsets, the holdover forecast and
+  the crystal's frequency against temperature. Worked out every ten minutes.
+- `GET /metrics` returns the main numbers as Prometheus text (offset,
+  frequency, stratum, satellites, health and so on; no addresses or position).
+- `GET /badge.svg` is a small status image, "time server | stratum 1 · ±21 µs",
+  coloured by health, for a README or another page.
 - `GET /?display` is a wall-display view: clock, status and key numbers only.
+  `?display=analogue`, `flip` or `binary` picks another clock face.
 - `GET /api/time` returns the server's clock (`{"now": seconds}`), read as
   late as possible; the page uses it to show the server's time and how far
   the viewer's device clock is off.
@@ -205,6 +215,11 @@ The service takes its site options from `DASHBOARD_OPTS` in
   the reasons and the dashboard's version. Add
   `?strict=1` to get HTTP 503 whenever the status is not `OK`, for monitors
   that only look at the status code.
+
+With `--ntp-name NAME` the page shows a "Use this server" card with lines to
+paste into clients, using that name (and NTS, if a certificate is set up).
+Without it, only viewers on the server's own network see the card, with its
+IP address.
 
 **Who sees what.** Viewers on the server's own network see everything.
 Everyone else gets a snapshot with client addresses shortened

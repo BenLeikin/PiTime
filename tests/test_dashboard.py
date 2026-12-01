@@ -1,6 +1,7 @@
 """Tests for the dashboard's parsers, using recorded chronyc/gpsd output."""
 
 import contextlib
+from datetime import UTC, datetime
 import importlib.util
 import json
 import math
@@ -684,6 +685,21 @@ class SkyMapTests(TempDirTest):
         again = cd.SkyMap(path=path)
         self.assertAlmostEqual(again.report()["cells"][0]["passes"], 0.5, places=3)
 
+    def test_antenna_score_and_its_daily_record(self):
+        sky = cd.SkyMap()
+        self.assertIsNone(sky.report()["score"])            # nothing counted yet
+        # Each minute: one strong satellite, one weak (half marks), one silent,
+        # and one silent near the horizon, which does not count.
+        sats = [self.sat(90, 60, 42), self.sat(180, 40, 17.5), self.sat(270, 30, 0),
+                self.sat(0, 4, 0)]
+        for minute in range(2 * 1440):
+            sky.add(sats, now=minute * 60)
+        report = sky.report()
+        self.assertAlmostEqual(report["score"], 50.0, delta=0.2)     # (1 + 0.5 + 0) / 3
+        # The first day ends before there are enough counts for a score.
+        self.assertEqual([day for day, _ in report["scores"]], [86400])
+        self.assertAlmostEqual(report["scores"][-1][1], 50.0, delta=0.2)
+
     def test_edge_angles(self):
         sky = cd.SkyMap()
         sky.add([self.sat(359.9, 90, 30), self.sat(360, 0, 30), self.sat(10, -3, 30)], now=0)
@@ -737,23 +753,174 @@ class SatelliteGeometryTests(unittest.TestCase):
         self.assertEqual(second["gnss"], "QZSS")
         self.assertNotIn("ground", second)       # no direction, no ground point
 
-    def test_trails_keep_two_hours_at_two_minute_spacing(self):
+    def test_trails_keep_a_day_and_tails_are_two_hours(self):
         trails = cd.SkyTrails()
-        sat = {"prn": 7, "gnss": "GPS", "el": 40.4, "az": 181.6}
-        for minute in range(0, 150):
+        sat = {"prn": 7, "gnss": "GPS", "el": 40.4, "az": 181.6, "ss": 38.6, "used": True}
+        for minute in range(0, 300):
             trails.add([dict(sat, az=sat["az"] + minute / 10)], now=minute * 60)
-        (trail,) = trails.report()["trails"]
+        last = 298 * 60                                               # every other minute
+        (trail,) = trails.report(now=last)["trails"]
         times = [pt[0] for pt in trail["points"]]
-        self.assertEqual(times[-1], 148 * 60)                       # every other minute
+        self.assertEqual(times[-1], last)
         self.assertTrue(all(b - a == 120 for a, b in zip(times, times[1:], strict=False)))
-        self.assertGreaterEqual(times[0], 149 * 60 - trails.KEEP_S)
-        self.assertEqual(trail["points"][0][1], 40)                 # whole degrees
-        # A satellite that has set is forgotten once its trail has aged out.
-        trails.add([], now=149 * 60 + trails.KEEP_S + 1)
-        self.assertEqual(trails.report()["trails"], [])
+        self.assertEqual(times[0], last - trails.TAIL_S)              # the tail: two hours
+        self.assertEqual(trail["points"][0][1], 40)                   # whole degrees
+        # The replay has the whole record, at half the detail, with signal
+        # and whether the satellite was in the fix.
+        (whole,) = trails.replay()["satellites"]
+        self.assertEqual(whole["points"][0], [0, 40, 182, 39, 1])
+        self.assertEqual(len(whole["points"]), 75)
+        # A satellite that has set is forgotten once its record has aged out.
+        trails.add([], now=last + trails.KEEP_S + 1)
+        self.assertEqual(trails.replay()["satellites"], [])
         # Below the horizon or without a direction: not recorded.
         trails.add([{"prn": 9, "el": -2, "az": 10}, {"prn": 10, "el": None, "az": None}], now=1)
+        self.assertEqual(trails.replay()["satellites"], [])
+
+
+class TrailStoreTests(TempDirTest):
+    def test_trails_survive_a_restart(self):
+        path = os.path.join(self.dir, "trails.json")
+        trails = cd.SkyTrails(path=path)
+        trails.add([{"prn": 7, "gnss": "GPS", "el": 40, "az": 180, "ss": 30, "used": True,
+                     "ground": [-3.2, -122.2]}], now=1000)
+        self.assertFalse(os.path.exists(path))        # nothing is written until it stops
+        trails.flush()
+        again = cd.SkyTrails(path=path)
+        self.assertEqual(again.report(now=1100)["trails"],
+                         [{"prn": 7, "gnss": "GPS", "points": [[1000, 40, 180, -3.2, -122.2]]}])
+        again.add([{"prn": 7, "gnss": "GPS", "el": 41, "az": 181}], now=1200)
+        self.assertEqual(len(again.replay()["satellites"][0]["points"]), 1)   # every other point
+
+    def test_unreadable_file_starts_empty(self):
+        trails = cd.SkyTrails(path=self.write("trails.json", "{not json"))
         self.assertEqual(trails.report()["trails"], [])
+
+
+class StabilityTests(TempDirTest):
+    def test_allan_deviation_of_white_phase_noise(self):
+        import random
+        rng = random.Random(7)
+        phase = [rng.gauss(0, 50e-9) for _ in range(6000)]
+        result = cd.allan_deviation(phase, 60)
+        # Theory for independent time errors of size s: sqrt(3) * s / tau.
+        for tau, deviation, _terms in result[:5]:
+            self.assertAlmostEqual(deviation, 3 ** 0.5 * 50e-9 / tau, delta=0.08 * deviation)
+        self.assertEqual([r[0] for r in result[:4]], [60, 120, 240, 480])
+        # A clock running steadily fast has no Allan deviation at all.
+        steady = cd.allan_deviation([i * 1e-6 for i in range(500)], 60)
+        self.assertTrue(all(dev < 1e-15 for _, dev, _ in steady))
+        # Gaps are skipped, and too little data gives nothing.
+        gappy = cd.allan_deviation([v if i % 7 else None for i, v in enumerate(phase)], 60)
+        self.assertTrue(gappy and all(terms >= 30 for _, _, terms in gappy))
+        self.assertEqual(cd.allan_deviation([1e-9] * 20, 60), [])
+
+    def test_offset_histogram(self):
+        values = [(i % 100 - 50) * 1e-9 for i in range(2000)] + [None, 5e-6]
+        hist = cd.offset_histogram(values, bins=10)
+        self.assertEqual(len(hist["counts"]), 10)
+        self.assertEqual(hist["n"], 2001)
+        self.assertAlmostEqual(hist["median"], 0, delta=2e-9)
+        self.assertLess(hist["hi"], 1e-6)                 # the wild value is outside the picture
+        self.assertAlmostEqual(hist["p95_abs"], 48e-9, delta=3e-9)
+        self.assertIsNone(cd.offset_histogram([1e-9] * 10))
+        self.assertIsNone(cd.offset_histogram([1e-9] * 100))    # no spread: nothing to draw
+
+    def test_holdover_forecast(self):
+        # A frequency that never changes: the clock would not drift at all.
+        steady = cd.holdover_forecast([8.5] * 3000)
+        self.assertEqual([h["after_s"] for h in steady], [3600, 21600, 86400])
+        self.assertTrue(all(h["typical_s"] == 0 and h["bad_s"] == 0 for h in steady))
+        # Rising 0.001 ppm a minute: after an hour the frozen frequency is off
+        # by 0.0005 ppm * 60 on average over 3600 s, which is 110 us.
+        ramp = cd.holdover_forecast([8.5 + 0.001 * i for i in range(3000)])
+        self.assertAlmostEqual(ramp[0]["typical_s"], 0.001 * 61 / 2 * 3600e-6, delta=1e-9)
+        self.assertGreater(ramp[1]["typical_s"], 30 * ramp[0]["typical_s"])   # grows with the square
+        # Too many gaps: no forecast for that span.
+        self.assertEqual(cd.holdover_forecast([8.5 if i % 3 == 0 else None for i in range(3000)]), [])
+        self.assertEqual(cd.holdover_forecast([8.5] * 50), [])
+
+    def test_temperature_fit_with_and_without_compensation(self):
+        # The crystal runs 0.14 ppm slower per degree; chrony compensates 0.12.
+        rows, comp = [], {}
+        for minute in range(600):
+            temp = 45 + 3 * ((minute % 120) / 120)
+            crystal = 8.0 - 0.14 * (temp - 45)
+            applied = 0.12 * (temp - 45)
+            rows.append((minute * 60, crystal + applied, temp + 0.4))
+            comp[minute] = (temp, applied)
+        fit = cd.temperature_fit(rows, comp)
+        self.assertTrue(fit["compensated"])
+        self.assertAlmostEqual(fit["crystal_ppm_per_c"], -0.14, places=3)
+        self.assertAlmostEqual(fit["left_ppm_per_c"], -0.02, places=3)
+        self.assertLessEqual(len(fit["points"]), 300)
+        # Compensation off: the crystal is chrony's frequency against the CPU's own reading.
+        plain = cd.temperature_fit([(ts, f - 0.12 * (t - 45.4), t) for ts, f, t in rows], {})
+        self.assertFalse(plain["compensated"])
+        self.assertAlmostEqual(plain["crystal_ppm_per_c"], -0.14, places=3)
+        self.assertIsNone(plain["left_ppm_per_c"])
+        self.assertIsNone(cd.temperature_fit(rows[:10], comp))
+
+    def test_tempcomp_log_and_tai_offset(self):
+        log = self.write("tempcomp.log", "=====\n   Date (UTC) Time        Temp.       Comp.\n=====\n"
+                         "2026-12-01 17:47:56  4.6087e+04  3.8777e-02\n"
+                         "2026-12-01 17:48:26  4.6101e+04  4.0775e-02\nbroken line\n")
+        comp = cd.read_tempcomp_log(log)
+        minute = int(datetime(2026, 12, 1, 17, 48, tzinfo=UTC).timestamp() // 60)
+        self.assertEqual(comp[minute], (46.101, 0.040775))
+        self.assertEqual(cd.read_tempcomp_log(os.path.join(self.dir, "missing.log")), {})
+        leap = self.write("leap-seconds.list", "# comment\n#@ 3960057600\n"
+                          "3644697600      36      # 1 Jul 2015\n3692217600      37      # 1 Jan 2017\n")
+        self.assertEqual(cd.tai_minus_utc(now=1_480_000_000, path=leap), 36)   # late 2016
+        self.assertEqual(cd.tai_minus_utc(now=1_800_000_000, path=leap), 37)
+        self.assertIsNone(cd.tai_minus_utc(now=1_800_000_000, path=os.path.join(self.dir, "none")))
+
+    def test_stability_report_from_history(self):
+        store = cd.HistoryStore(path=os.path.join(self.dir, "h.sqlite3"))
+        now = 1_800_000_000
+        for minute in range(3 * 1440):
+            store.add({"stratum": 1, "pps_offset_s": (minute % 7 - 3) * 1e-8,
+                       "frequency_ppm": 8.5 + 0.0001 * (minute % 50), "temperature_c": 45.0},
+                      ts=now - (3 * 1440 - minute) * 60)
+        with mock.patch.object(cd, "HISTORY", store), \
+                mock.patch.object(cd, "read_tempcomp_log", lambda since=0: {}):
+            report = cd.stability_report(now=now)
+        self.assertGreater(report["minutes"], 4000)
+        self.assertEqual(report["adev"][0][0], 60)
+        self.assertEqual(len(report["histogram"]["counts"]), 41)
+        self.assertEqual([h["after_s"] for h in report["holdover"]], [3600, 21600, 86400])
+        self.assertIsNone(report["temperature"])          # one temperature: nothing to fit
+
+
+class ExportTests(unittest.TestCase):
+    DATA = {"health": {"status": "OK"}, "tracking": {"stratum": "1", "last_offset_s": 1.2e-7,
+                                                     "frequency_ppm": 8.57},
+            "sync": {"on_gps": True, "error_bound_s": 2.1e-5},
+            "gps": {"sats_used": 9, "sats_visible": 17, "lat": 37.1, "lon": -122.2},
+            "serverstats": {"ntp_packets_received": "3706"},
+            "clients": [{"host": "192.168.1.20"}], "system": {"temperature_c": 46.1, "ip": "192.168.1.2"}}
+
+    def test_metrics_are_numbers_only(self):
+        text = cd.metrics_text(self.DATA)
+        self.assertIn("timeserver_stratum 1\n", text)
+        self.assertIn("timeserver_offset_seconds 1.2e-07\n", text)
+        self.assertIn("# TYPE timeserver_ntp_packets_received_total counter\n", text)
+        self.assertIn("timeserver_ntp_packets_received_total 3706\n", text)
+        self.assertIn("timeserver_clients 1\n", text)
+        self.assertNotIn("timeserver_gps_hdop", text)             # unknown values are left out
+        for private in ("192.168", "37.1", "-122.2"):
+            self.assertNotIn(private, text)
+
+    def test_badge(self):
+        svg = cd.badge_svg(self.DATA)
+        self.assertTrue(svg.startswith("<svg "))
+        self.assertIn("stratum 1 · ±21 µs", svg)
+        self.assertEqual([cd.plain_seconds(v) for v in (8.5e-8, 2.14e-5, 0.0014, 2.5)],
+                         ["85 ns", "21 µs", "1.4 ms", "2.5 s"])
+        self.assertIn(cd.BADGE_COLOURS["OK"], svg)
+        fault = cd.badge_svg({"health": {"status": "FAULT"}, "tracking": {}})
+        self.assertIn("not synced", fault)
+        self.assertIn(cd.BADGE_COLOURS["FAULT"], fault)
 
 
 class VersionTests(unittest.TestCase):
@@ -1003,10 +1170,12 @@ class PrivacyTests(unittest.TestCase):
         self.assertIn("ground", data["gps"]["satellites"][0])
         trails = cd.SkyTrails()
         trails.add([sat], now=1000)
-        self.assertEqual(trails.report(with_ground=False)["trails"][0]["points"],
+        self.assertEqual(trails.report(with_ground=False, now=1000)["trails"][0]["points"],
                          [[1000, 40, 180]])
-        self.assertEqual(trails.report()["trails"][0]["points"],
+        self.assertEqual(trails.report(now=1000)["trails"][0]["points"],
                          [[1000, 40, 180, -3.2, -122.2]])
+        self.assertEqual(trails.replay(with_ground=False)["satellites"][0]["points"],
+                         [[1000, 40, 180, 0, 0]])
 
 
 class LoggingTests(unittest.TestCase):
@@ -1121,13 +1290,15 @@ class HttpTests(unittest.TestCase):
     def test_trails_and_world_outline_are_served(self):
         sat = {"prn": 7, "gnss": "GPS", "el": 40, "az": 180, "ground": [-3.2, -122.2]}
         trails = cd.SkyTrails()
-        trails.add([sat], now=1000)
+        trails.add([sat], now=time.time() - 60)
         with mock.patch.object(cd, "TRAILS", trails):
             status, _, body = self.get("/api/trails")
+            replay = json.loads(self.get("/api/replay")[2])
         self.assertEqual(status, 200)
         # The test client is on this machine: a local viewer, ground points included.
-        self.assertEqual(json.loads(body)["trails"],
-                         [{"prn": 7, "gnss": "GPS", "points": [[1000, 40, 180, -3.2, -122.2]]}])
+        (trail,) = json.loads(body)["trails"]
+        self.assertEqual((trail["prn"], trail["points"][0][1:]), (7, [40, 180, -3.2, -122.2]))
+        self.assertEqual(replay["satellites"][0]["points"][0][1:], [40, 180, 0, 0, -3.2, -122.2])
         status, headers, body = self.get("/static/world.json")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/json")

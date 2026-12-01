@@ -393,7 +393,7 @@ function drawHorizonBackdrop(frame, colours) {
   ctx.setLineDash([]);
 }
 
-function drawWorldBackdrop(frame, colours) {
+function drawWorldBackdrop(frame, colours, sun) {
   const { x0, y0, pw, ph } = frame;
   const px = lon => x0 + (lon + 180) / 360 * pw;
   const py = lat => y0 + (90 - lat) / 180 * ph;
@@ -423,6 +423,22 @@ function drawWorldBackdrop(frame, colours) {
   ctx.stroke();
   ctx.strokeRect(x0, y0, pw, ph);
 
+  // The night side: from the edge of night to the pole the sun is not over.
+  ctx.fillStyle = '#000';
+  ctx.globalAlpha = 0.25;
+  ctx.beginPath();
+  for (let lon = -180; lon <= 180; lon += 3) {
+    const y = py(nightEdge(sun, lon));
+    if (lon === -180) ctx.moveTo(px(lon), y); else ctx.lineTo(px(lon), y);
+  }
+  const darkPole = sun[0] >= 0 ? -90 : 90;
+  ctx.lineTo(px(180), py(darkPole));
+  ctx.lineTo(px(-180), py(darkPole));
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  drawSun(ctx, px(sun[1]), py(sun[0]), colours);
+
   ctx.fillStyle = colours.muted;
   ctx.font = `11px ${CANVAS_FONT}`;
   if (skyRedacted) {
@@ -451,14 +467,27 @@ function drawSky() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.globalAlpha = 1;
+  // Now, or the moment being replayed.
+  const replaying = replayTime != null;
+  const newest = replaying ? replayTime : serverNow().getTime() / 1000;
+  const sun = subsolarPoint(newest * 1000);
   if (frame.view === 'sky') drawSkyBackdrop(frame, colours);
   else if (frame.view === 'horizon') drawHorizonBackdrop(frame, colours);
-  else drawWorldBackdrop(frame, colours);
+  else drawWorldBackdrop(frame, colours, sun);
+  // The sun's place in the sky needs the antenna's position.
+  if (frame.view !== 'world' && antenna) {
+    const where = directionTo(antenna, sun);
+    if (where.el > 0) {
+      const xy = skyPoint(frame, where);
+      drawSun(ctx, xy.x, xy.y, colours);
+    }
+  }
 
   // Each satellite and where it is drawn. Satellites in the fix are larger
   // for a stronger signal; the rest are small and grey.
   const marks = [];
-  for (const sat of satsAnimated) {
+  const trails = replaying ? replayTrails : lastTrails;
+  for (const sat of (replaying ? replaySats : satsAnimated)) {
     const xy = skyPoint(frame, sat);
     if (!xy) continue;
     const ss = sat.ss || 0;
@@ -468,10 +497,9 @@ function drawSky() {
   lastMarks = marks;
 
   // Trails: older is fainter. Each ends at the satellite's place now.
-  const newest = Date.now() / 1000;
   ctx.lineCap = 'round';
   for (const m of marks) {
-    const points = lastTrails[m.id];
+    const points = trails[m.id];
     if (!points || points.length === 0) continue;
     const here = [points[points.length - 1][0] + 1, m.sat.el, m.sat.az, ...(m.sat.ground || [])];
     const picked = m.id === hoverPrn;
@@ -909,6 +937,7 @@ function updateWorldClock() {
       <div class="date">${date}</div>
     </div>`;
   }).join('');
+  renderTimeScales();
 }
 setInterval(updateWorldClock, 1000);
 
@@ -1015,6 +1044,7 @@ function updateHeaderClock() {
   _ltMs.textContent = parts.bright;
   _ltMsDim.textContent = parts.dim;
   _ltFine.textContent = parts.fine;
+  updateFace(hms, now.getMilliseconds());
   // Date and zone change infrequently. Update them once a second is plenty.
   if (!window._ltLastSec || window._ltLastSec !== hms) {
     window._ltLastSec = hms;
@@ -1103,8 +1133,11 @@ function render(d) {
     skyRedacted = !!d.redacted;
     antenna = typeof gps.lat === 'number' && typeof gps.lon === 'number' ? [gps.lat, gps.lon] : null;
     updateSats(gps.satellites);
-    renderSatBars(gps.satellites);
-    renderSkyLegend(gps.satellites);
+    // While the last day is being replayed, the bars and legend show that moment.
+    if (replayTime == null) {
+      renderSatBars(gps.satellites);
+      renderSkyLegend(gps.satellites);
+    }
     canvas.setAttribute('aria-label', `${gps.sats_used || 0} of ${gps.sats_visible || 0} satellites in view are used in the fix. ` +
       'The signal bars below list each one.');
     setText('skyview-meta', `${gps.sats_used || 0} used \u00b7 ${gps.sats_visible || 0} visible`);
@@ -1202,6 +1235,11 @@ function render(d) {
       <span class="pct">${c.usage}%</span>
     </div>`;
   }).join('') + (isolatedSet.size > 0 ? '<div class="core-note"><span class="swatch"></span>isolated core</div>' : '');
+
+  taiMinusUtc = typeof d.tai_minus_utc === 'number' ? d.tai_minus_utc : null;
+  leapStatus = t.leap_status || '';
+  renderClientInsights(d);
+  renderUseCard(d);
 
   setText('ss-rx', Number(ss.ntp_packets_received).toLocaleString());
   setText('ss-drop', ss.ntp_packets_dropped);
@@ -1719,7 +1757,7 @@ async function fetchHistory() {
     const h = await res.json();
     lastHistory = h;
     renderHistory(h);
-    if (h.range === '24h') updateGpsTile(h.summary);
+    if (h.range === '24h') useDayHistory(h);
   } catch (e) {
     setText('hist-note', 'history unavailable');
     console.error(e);
@@ -1733,7 +1771,7 @@ async function fetchDaySummary() {
   if (historyRange === '24h') return;   // fetchHistory already covers it
   try {
     const res = await fetch('/api/history?range=24h', { cache: 'no-store' });
-    if (res.ok) updateGpsTile((await res.json()).summary);
+    if (res.ok) useDayHistory(await res.json());
   } catch (e) { /* the tile keeps its last value */ }
 }
 
@@ -1898,12 +1936,25 @@ function renderSkymapLegend(map) {
   skyDirty = true;
 }
 
+// The antenna score now, and what it was a week ago if the record goes back that far.
+function antennaScoreText(map, nowSeconds) {
+  if (!map || map.score == null) return 'collecting';
+  const before = (map.scores || []).filter(([day]) => day <= nowSeconds - 7 * 86400).pop();
+  return `${Math.round(map.score)} of 100` + (before ? ` (${Math.round(before[1])} a week ago)` : '');
+}
+
+function renderAntennaScore(map) {
+  setText('g-score', antennaScoreText(map, serverNow().getTime() / 1000));
+  setRating('g-score', map && map.score != null ? rate(map.score, 75, 50) : '');
+}
+
 async function fetchSkymap() {
   try {
     const res = await fetch('/api/skymap', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     lastSkymap = await res.json();
     renderSkymapLegend(lastSkymap);
+    renderAntennaScore(lastSkymap);
   } catch (e) {
     console.error(e);
   }
@@ -1996,7 +2047,7 @@ document.querySelectorAll('details.collapsible').forEach(d => {
   try { if (localStorage.getItem(key) === 'open') d.open = true; } catch (e) { /* private mode */ }
   d.addEventListener('toggle', () => {
     try { localStorage.setItem(key, d.open ? 'open' : 'closed'); } catch (e) { /* ignore */ }
-    if (d.open) { skyDirty = true; if (lastHistory) renderHistory(lastHistory); }
+    if (d.open) { skyDirty = true; if (lastHistory) renderHistory(lastHistory); renderStability(lastStability); }
   });
 });
 
@@ -2015,6 +2066,8 @@ function redrawForTheme() {
   lastTabStatus = null;
   renderSkymapLegend(lastSkymap);
   skyDirty = true;
+  renderStability(lastStability);
+  if (lastDay) renderForecast(lastDay);
   if (lastHistory) renderHistory(lastHistory);
   if (lastStatus) render(lastStatus);
 }
@@ -2050,6 +2103,704 @@ if (window.matchMedia) {
   if (scheme.addEventListener) scheme.addEventListener('change', redrawForTheme);
 }
 
+// ============================================================================
+// Clock stability: /api/stability, which the server works out from the
+// minute-by-minute history every ten minutes.
+// ============================================================================
+const STABILITY_REFRESH_MS = 10 * 60 * 1000;
+let lastStability = null;
+
+// A span of seconds for an axis or a readout: "1 min", "17 min", "4.6 h".
+function spanText(seconds) {
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 86400) return `${+(seconds / 3600).toFixed(1)} h`;
+  return `${+(seconds / 86400).toFixed(1)} d`;
+}
+
+// A very small ratio as people write them: 1.4\u00d710\u207b\u2079.
+function ratioText(value) {
+  const [mantissa, exponent] = value.toExponential(1).split('e');
+  const raised = [...String(Number(exponent))].map(c => (c === '-' ? '\u207b'
+    : '\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079'[Number(c)])).join('');
+  return `${mantissa}\u00d710${raised}`;
+}
+
+// Empty an SVG chart and size its drawing space to the space it has on the page.
+function startChart(id, fallbackHeight) {
+  const svg = document.getElementById(id);
+  if (!svg) return null;
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const rect = svg.getBoundingClientRect();
+  const w = rect.width || 600;
+  const h = rect.height || fallbackHeight;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  return { svg, w, h };
+}
+
+function chartMessage(chart, colours, text) {
+  chart.svg.appendChild(svgEl('text', { x: '50%', y: '50%', 'text-anchor': 'middle',
+    fill: colours.muted, class: 'axis-label' })).textContent = text;
+}
+
+// Allan deviation: one point per averaging time, each twice the last, on
+// logarithmic scales both ways (a straight falling line is a steady clock).
+function drawAdev(adev) {
+  const colours = palette();
+  const chart = startChart('adev-chart', 200);
+  if (!chart) return;
+  const { svg, w, h } = chart;
+  chartData['adev-chart'] = null;
+  if (!adev || adev.length < 2) {
+    chartMessage(chart, colours, 'Collecting: this needs a few hours on GPS');
+    return;
+  }
+  const top = 10;
+  const bottom = h - 22;
+  const devs = adev.map(p => p[1]);
+  const lo = Math.floor(Math.log10(Math.min(...devs)));
+  const hi = Math.ceil(Math.log10(Math.max(...devs)));
+  const y = v => top + (bottom - top) * (1 - (Math.log10(v) - lo) / ((hi - lo) || 1));
+  const x = i => 6 + (w - 12) * i / (adev.length - 1);
+  for (let decade = lo; decade <= hi; decade++) {
+    const gy = y(10 ** decade);
+    svg.appendChild(svgEl('line', { x1: 0, x2: w, y1: gy, y2: gy, stroke: colours.grid }));
+    svg.appendChild(svgEl('text', { x: 3, y: gy - 3, fill: colours.muted, class: 'axis-label' }))
+      .textContent = ratioText(10 ** decade);
+  }
+  adev.forEach((p, i) => {
+    if (i % 2 && i !== adev.length - 1) return;
+    svg.appendChild(svgEl('text', { x: x(i), y: h - 6, fill: colours.muted, class: 'axis-label',
+      'text-anchor': i === 0 ? 'start' : i === adev.length - 1 ? 'end' : 'middle' }))
+      .textContent = spanText(p[0]);
+  });
+  svg.appendChild(svgEl('path', { d: adev.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' '),
+    fill: 'none', stroke: colours.series1, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+  adev.forEach((p, i) => svg.appendChild(svgEl('circle', { cx: x(i), cy: y(p[1]), r: 3.5,
+    fill: colours.series1, stroke: colours.surface, 'stroke-width': 2 })));
+  chartData['adev-chart'] = { times: [], series: [
+    { label: 'averaged over', values: adev.map(p => p[0]), format: spanText },
+    { label: 'deviation', values: devs, format: ratioText }] };
+  svg.setAttribute('aria-label', 'Allan deviation of the clock against GPS: ' +
+    adev.filter((_, i) => i % 3 === 0).map(p => `${ratioText(p[1])} over ${spanText(p[0])}`).join(', '));
+}
+
+// How the last day's PPS offsets are spread: a tall narrow hump is a steady clock.
+function drawSpread(hist) {
+  const colours = palette();
+  const chart = startChart('hist-chart', 130);
+  if (!chart) return;
+  const { svg, w, h } = chart;
+  chartData['hist-chart'] = null;
+  if (!hist) {
+    chartMessage(chart, colours, 'Collecting: this needs half an hour on GPS');
+    return;
+  }
+  const bottom = h - 18;
+  const n = hist.counts.length;
+  const most = Math.max(...hist.counts, 1);
+  const bw = w / n;
+  hist.counts.forEach((count, i) => {
+    const bh = (bottom - 6) * count / most;
+    svg.appendChild(svgEl('rect', { x: (i * bw + 1).toFixed(1), y: (bottom - bh).toFixed(1),
+      width: Math.max(1, bw - 2).toFixed(1), height: bh.toFixed(1), rx: 1.5, fill: colours.series1 }));
+  });
+  svg.appendChild(svgEl('line', { x1: 0, x2: w, y1: bottom, y2: bottom, stroke: colours.grid }));
+  if (hist.lo < 0 && hist.hi > 0) {
+    const zero = w * (0 - hist.lo) / (hist.hi - hist.lo);
+    svg.appendChild(svgEl('line', { x1: zero, x2: zero, y1: 4, y2: bottom, stroke: colours.muted,
+      'stroke-dasharray': '3,3' }));
+    svg.appendChild(svgEl('text', { x: zero, y: h - 4, 'text-anchor': 'middle', fill: colours.muted,
+      class: 'axis-label' })).textContent = '0';
+  }
+  for (const [value, at, anchor] of [[hist.lo, 2, 'start'], [hist.hi, w - 2, 'end']]) {
+    svg.appendChild(svgEl('text', { x: at, y: h - 4, 'text-anchor': anchor, fill: colours.muted,
+      class: 'axis-label' })).textContent = formatSecondsAsHuman(value);
+  }
+  const centres = hist.counts.map((_, i) => hist.lo + (i + 0.5) * (hist.hi - hist.lo) / n);
+  chartData['hist-chart'] = { times: [], series: [
+    { label: 'offset', values: centres, format: formatSecondsAsHuman },
+    { label: 'minutes', values: hist.counts, format: v => String(v) }] };
+  svg.setAttribute('aria-label', `Spread of ${hist.n} PPS offsets over the last day: ` +
+    `95% within ${formatSecondsAsHuman(hist.p95_abs)}`);
+}
+
+// The crystal's frequency against temperature, with the line fitted to it.
+function drawTempFit(temp) {
+  const colours = palette();
+  const chart = startChart('temp-chart', 130);
+  if (!chart) return;
+  const { svg, w, h } = chart;
+  if (!temp || !temp.points || temp.points.length < 3) {
+    chartMessage(chart, colours, 'Collecting: this needs the temperature to change');
+    return;
+  }
+  const xs = temp.points.map(p => p[0]);
+  const ys = temp.points.map(p => p[1]);
+  const [x0, x1] = [Math.min(...xs), Math.max(...xs)];
+  const [y0, y1] = [Math.min(...ys), Math.max(...ys)];
+  const px = v => 8 + (w - 16) * (v - x0) / ((x1 - x0) || 1);
+  const py = v => 8 + (h - 30) * (1 - (v - y0) / ((y1 - y0) || 1));
+  for (const p of temp.points) {
+    svg.appendChild(svgEl('circle', { cx: px(p[0]).toFixed(1), cy: py(p[1]).toFixed(1), r: 2,
+      fill: colours.series1, opacity: 0.45 }));
+  }
+  if (temp.crystal_ppm_per_c != null) {
+    const line = v => temp.intercept_ppm + temp.crystal_ppm_per_c * v;
+    svg.appendChild(svgEl('line', { x1: px(x0), y1: py(line(x0)), x2: px(x1), y2: py(line(x1)),
+      stroke: colours.series2, 'stroke-width': 2 }));
+  }
+  for (const [text, at, anchor] of [[`${x0.toFixed(1)} °C`, 2, 'start'], [`${x1.toFixed(1)} °C`, w - 2, 'end']]) {
+    svg.appendChild(svgEl('text', { x: at, y: h - 4, 'text-anchor': anchor, fill: colours.muted,
+      class: 'axis-label' })).textContent = text;
+  }
+  svg.appendChild(svgEl('text', { x: w - 2, y: 12, 'text-anchor': 'end', fill: colours.muted,
+    class: 'axis-label' })).textContent = `${y0.toFixed(3)} to ${y1.toFixed(3)} ppm`;
+  svg.setAttribute('aria-label', `Crystal frequency against temperature, ${temp.n} minutes: ` +
+    `${temp.crystal_ppm_per_c} ppm per degree`);
+}
+
+// "typically 12 us, up to 40 us" for one span of the holdover forecast.
+function holdoverText(entry) {
+  if (!entry) return 'not enough history yet';
+  return `typically ${formatSecondsAsHuman(entry.typical_s)}, up to ${formatSecondsAsHuman(entry.bad_s)}`;
+}
+
+function renderStability(st) {
+  if (!st) return;
+  drawAdev(st.adev);
+  drawSpread(st.histogram);
+  drawTempFit(st.temperature);
+  const adev = st.adev || [];
+  setText('adev-note', adev.length < 2 ? 'How steady the clock is against GPS, by how long it is averaged over.'
+    : `${ratioText(adev[0][1])} over ${spanText(adev[0][0])}, ${ratioText(adev[adev.length - 1][1])} over ` +
+      `${spanText(adev[adev.length - 1][0])}. From ${st.minutes.toLocaleString()} minutes on GPS in the last week.`);
+  const hold = Object.fromEntries((st.holdover || []).map(e => [e.after_s, e]));
+  setText('hold-1h', holdoverText(hold[3600]));
+  setText('hold-6h', holdoverText(hold[21600]));
+  setText('hold-24h', holdoverText(hold[86400]));
+  setText('hold-note', (st.holdover || []).length === 0
+    ? 'This needs a few hours of history on GPS.'
+    : 'How far the clock would be off. Worked out by freezing the frequency at many moments in the last ' +
+      'three days and seeing where the clock would have gone; "up to" leaves out the worst 5%.');
+  const hist = st.histogram;
+  setText('spread-rms', hist ? formatSecondsAsHuman(hist.rms) : null);
+  setRating('spread-rms', hist ? rateOffset(hist.rms) : '');
+  setText('spread-p95', hist ? '±' + formatSecondsAsHuman(hist.p95_abs) : null);
+  const temp = st.temperature;
+  const slope = v => `${v >= 0 ? '+' : ''}${v.toFixed(3)} ppm/°C`;
+  setText('temp-slope', temp && temp.crystal_ppm_per_c != null ? slope(temp.crystal_ppm_per_c) : null);
+  const left = temp ? temp.left_ppm_per_c : null;
+  setText('temp-left', !temp ? null : !temp.compensated ? 'compensation is off'
+    : left == null ? null : slope(left));
+  setRating('temp-left', temp && temp.compensated && left != null ? rate(Math.abs(left), 0.02, 0.05) : '');
+}
+
+async function fetchStability() {
+  try {
+    const res = await fetch('/api/stability', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    lastStability = await res.json();
+    renderStability(lastStability);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// ============================================================================
+// Sky forecast. GPS satellites come back to the same place in the sky 3 min
+// 56 s earlier each day, so the last 24 hours, moved on by a day less that,
+// are the next 24. No orbit data needed.
+// ============================================================================
+const SIDEREAL_DAY_S = 86164;
+function skyForecast(h) {
+  const used = h && h.fields && h.fields.sats_used;
+  if (!used || used.filter(v => v != null).length < 10) return null;
+  const times = used.map((_, i) => h.start + (i + 0.5) * h.step + SIDEREAL_DAY_S);
+  let low = null;
+  let high = null;
+  used.forEach((value, i) => {
+    if (value == null) return;
+    if (!low || value < low.value) low = { value, at: times[i] };
+    if (!high || value > high.value) high = { value, at: times[i] };
+  });
+  return { times, values: used, low, high };
+}
+
+let lastDay = null;       // the last 24 hours of history, whatever range the charts show
+function renderForecast(h) {
+  const forecast = skyForecast(h);
+  const axis = document.getElementById('forecast-axis');
+  if (!forecast) {
+    drawHistoryChart('forecast-chart', [], []);
+    setText('forecast-note', 'This needs a day of history.');
+    if (axis) axis.textContent = '';
+    return;
+  }
+  drawHistoryChart('forecast-chart', [
+    { values: forecast.values, color: palette().series1, label: 'satellites expected in the fix',
+      format: v => v.toFixed(0), minSpan: 4 }], forecast.times);
+  if (axis && axis.appendChild) {
+    axis.textContent = '';
+    for (let i = 0; i <= 4; i++) {
+      const span = document.createElement('span');
+      const t = forecast.times[Math.round(i / 4 * (forecast.times.length - 1))];
+      span.textContent = i === 0 ? 'now' : timeLabel(t, 86400);
+      axis.appendChild(span);
+    }
+  }
+  setText('forecast-note', `Fewest: about ${Math.round(forecast.low.value)} around ${timeLabel(forecast.low.at, 86400)}. ` +
+    `Most: about ${Math.round(forecast.high.value)} around ${timeLabel(forecast.high.at, 86400)}.`);
+}
+
+// What the last day's history is used for, whichever fetch brought it.
+function useDayHistory(h) {
+  lastDay = h;
+  updateGpsTile(h.summary);
+  renderForecast(h);
+  const f = h.fields || {};
+  const sum = list => (list || []).reduce((a, v) => a + (v || 0), 0);
+  const all = sum(f.ntp_requests);
+  setText('cl-nts', all > 0 ? `${(100 * sum(f.nts_requests) / all).toFixed(all > 0 && sum(f.nts_requests) / all < 0.1 ? 1 : 0)}%` : null);
+}
+
+// ============================================================================
+// Replay: the sky over the last day, from /api/replay (fetched when the
+// slider is first moved). The slider's right-hand end is now.
+// ============================================================================
+const REPLAY_STEPS = 360;
+let replay = null;          // /api/replay's satellites
+let replayTime = null;      // the moment shown (epoch seconds), or null for now
+let replaySats = [];
+let replayTrails = {};
+let replayTimer = null;
+
+// Where each satellite was at time t: its last recorded point, if recent.
+function replaySatsAt(satellites, t, reach = 300) {
+  const out = [];
+  for (const s of satellites) {
+    let best = null;
+    for (const pt of s.points) {
+      if (pt[0] > t) break;
+      best = pt;
+    }
+    if (!best || t - best[0] > reach) continue;
+    out.push({ prn: s.prn, gnss: s.gnss, el: best[1], az: best[2], ss: best[3], used: !!best[4],
+               ground: best.length >= 7 ? [best[5], best[6]] : undefined });
+  }
+  return out;
+}
+
+// A satellite's tail as it was at time t: the two hours before.
+function replayTail(points, t) {
+  return points.filter(pt => pt[0] <= t && pt[0] >= t - 7200)
+    .map(pt => [pt[0], pt[1], pt[2], ...(pt.length >= 7 ? [pt[5], pt[6]] : [])]);
+}
+
+function showReplay(position) {
+  const slider = document.getElementById('replay-slider');
+  const live = position >= REPLAY_STEPS;
+  const now = serverNow().getTime() / 1000;
+  replayTime = live || !replay ? null : now - (REPLAY_STEPS - position) / REPLAY_STEPS * 86400;
+  if (slider) slider.value = position;
+  document.getElementById('replay-live').hidden = replayTime == null;
+  if (replayTime == null) {
+    setText('replay-label', 'now');
+    if (lastStatus && lastStatus.gps && lastStatus.gps.satellites) {
+      renderSatBars(lastStatus.gps.satellites);
+      renderSkyLegend(lastStatus.gps.satellites);
+    }
+  } else {
+    replaySats = replaySatsAt(replay, replayTime);
+    replayTrails = {};
+    for (const s of replay) replayTrails[String(s.prn)] = replayTail(s.points, replayTime);
+    setText('replay-label', `${timeLabel(replayTime, 86400)} · ${formatDuration(now - replayTime)} ago`);
+    renderSatBars(replaySats);
+    renderSkyLegend(replaySats);
+  }
+  skyDirty = true;
+}
+
+async function loadReplay() {
+  if (replay) return true;
+  try {
+    const res = await fetch('/api/replay', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    replay = (await res.json()).satellites || [];
+    return true;
+  } catch (e) {
+    console.error(e);
+    return false;
+  }
+}
+
+function stopReplayPlay() {
+  if (replayTimer != null) clearInterval(replayTimer);
+  replayTimer = null;
+  setText('replay-play', '▶');
+}
+
+document.getElementById('replay-slider').addEventListener('input', async (ev) => {
+  stopReplayPlay();
+  const position = Number(ev.target.value);
+  if (await loadReplay()) showReplay(position);
+});
+document.getElementById('replay-live').addEventListener('click', () => { stopReplayPlay(); showReplay(REPLAY_STEPS); });
+document.getElementById('replay-play').addEventListener('click', async () => {
+  if (replayTimer != null) { stopReplayPlay(); return; }
+  replay = null;                       // play from fresh data each time
+  if (!(await loadReplay())) return;
+  let position = replayTime == null ? 0 : Number(document.getElementById('replay-slider').value);
+  setText('replay-play', '■');
+  replayTimer = setInterval(() => {
+    position += 1;
+    showReplay(position);
+    if (position >= REPLAY_STEPS) stopReplayPlay();
+  }, 120);
+});
+
+// ============================================================================
+// The sun: where it is overhead, from the time alone, for the day and night
+// sides of the map and the sun's place in the sky. Good to a fraction of a
+// degree, which is plenty for a picture.
+// ============================================================================
+function subsolarPoint(ms) {
+  const rad = Math.PI / 180;
+  const days = ms / 86400000 - 10957.5;                  // since 1 Jan 2000, 12:00
+  const anomaly = (357.528 + 0.9856003 * days) * rad;
+  const lambda = (280.46 + 0.9856474 * days + 1.915 * Math.sin(anomaly) + 0.02 * Math.sin(2 * anomaly)) * rad;
+  const tilt = (23.439 - 0.0000004 * days) * rad;
+  const declination = Math.asin(Math.sin(tilt) * Math.sin(lambda)) / rad;
+  const ascension = Math.atan2(Math.cos(tilt) * Math.sin(lambda), Math.cos(lambda)) / rad;
+  const greenwich = 280.46061837 + 360.98564736629 * days;     // sidereal time at Greenwich
+  return [declination, (((ascension - greenwich) % 360) + 540) % 360 - 180];
+}
+
+// The direction of something far away that is overhead at `over`, seen from
+// `from` (both [lat, lon]): how high it is and its compass bearing.
+function directionTo(from, over) {
+  const rad = Math.PI / 180;
+  const [lat1, lat2] = [from[0] * rad, over[0] * rad];
+  const dLon = (over[1] - from[1]) * rad;
+  const cosAway = Math.sin(lat1) * Math.sin(lat2) + Math.cos(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  const bearing = Math.atan2(Math.sin(dLon) * Math.cos(lat2),
+    Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon));
+  return { el: 90 - Math.acos(Math.max(-1, Math.min(1, cosAway))) / rad, az: (bearing / rad + 360) % 360 };
+}
+
+// The latitude of the edge of night at each longitude, for a sun overhead at `sun`.
+function nightEdge(sun, lon) {
+  const rad = Math.PI / 180;
+  const declination = Math.abs(sun[0]) < 0.1 ? (sun[0] < 0 ? -0.1 : 0.1) : sun[0];
+  return Math.atan(-Math.cos((lon - sun[1]) * rad) / Math.tan(declination * rad)) / rad;
+}
+
+function drawSun(g, x, y, colours) {
+  g.fillStyle = colours.warn;
+  g.strokeStyle = colours.warn;
+  g.lineWidth = 1.5;
+  g.beginPath();
+  g.arc(x, y, 4, 0, 2 * Math.PI);
+  g.fill();
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    g.moveTo(x + 6.5 * Math.cos(a), y + 6.5 * Math.sin(a));
+    g.lineTo(x + 9 * Math.cos(a), y + 9 * Math.sin(a));
+  }
+  g.stroke();
+}
+
+// ============================================================================
+// Time scales: the same instant as different clocks count it.
+// ============================================================================
+const GPS_EPOCH_MS = Date.UTC(1980, 0, 6);
+function timeScales(ms, taiMinusUtc) {
+  const clock = (t) => new Date(t).toISOString().slice(11, 19);
+  const day = (t) => new Date(t).toISOString().slice(0, 10);
+  const tai = taiMinusUtc == null ? null : ms + taiMinusUtc * 1000;
+  const gps = taiMinusUtc == null ? null : ms + (taiMinusUtc - 19) * 1000;
+  const gpsSeconds = gps == null ? null : Math.floor((gps - GPS_EPOCH_MS) / 1000);
+  const week = gpsSeconds == null ? null : Math.floor(gpsSeconds / 604800);
+  const yearStart = Date.UTC(new Date(ms).getUTCFullYear(), 0, 1);
+  return [
+    { name: 'UTC', value: clock(ms), sub: day(ms) },
+    { name: 'TAI', value: tai == null ? '—' : clock(tai), sub: taiMinusUtc == null ? '' : `UTC + ${taiMinusUtc} s` },
+    { name: 'GPS time', value: gps == null ? '—' : clock(gps), sub: taiMinusUtc == null ? '' : `UTC + ${taiMinusUtc - 19} s` },
+    { name: 'GPS week', value: week == null ? '—' : String(week), sub: week == null ? '' : `second ${(gpsSeconds % 604800).toLocaleString('en-US')}` },
+    { name: 'Unix time', value: String(Math.floor(ms / 1000)), sub: 'seconds since 1970' },
+    { name: 'Modified Julian date', value: (ms / 86400000 + 40587).toFixed(5), sub: 'days' },
+    { name: 'Day of year', value: String(Math.floor((ms - yearStart) / 86400000) + 1), sub: String(new Date(ms).getUTCFullYear()) },
+  ];
+}
+
+// GPS broadcasts its week number in 10 bits, so it starts again every 1024
+// weeks; receivers have to work out which round it is.
+function nextGpsRollover(ms) {
+  const week = Math.floor((ms - GPS_EPOCH_MS) / (7 * 86400000));
+  return new Date(GPS_EPOCH_MS + (Math.floor(week / 1024) + 1) * 1024 * 7 * 86400000);
+}
+
+let taiMinusUtc = null;
+let leapStatus = '';
+function renderTimeScales() {
+  const el = document.getElementById('time-scales');
+  if (!el) return;
+  const ms = serverNow().getTime();
+  el.innerHTML = timeScales(ms, taiMinusUtc).map(s => `<div class="tz-cell">
+      <div class="city">${esc(s.name)}</div>
+      <div class="time">${esc(s.value)}</div>
+      <div class="date">${esc(s.sub)}</div>
+    </div>`).join('');
+  const rollover = nextGpsRollover(ms).toISOString().slice(0, 10);
+  setText('time-scales-note', (taiMinusUtc == null ? '' :
+    `${taiMinusUtc - 10} leap seconds have been added to UTC since 1972, so TAI is ${taiMinusUtc} s ahead of it ` +
+    `and GPS time ${taiMinusUtc - 19} s. `) +
+    (leapStatus ? `Leap second pending: ${leapStatus === 'Normal' ? 'none' : leapStatus.toLowerCase()}. ` : '') +
+    `The GPS week counter next starts again on ${rollover}.`);
+}
+
+// ============================================================================
+// Clients: how busy the server is and who asks most.
+// ============================================================================
+let lastRequests = null;      // { count, at } from the poll before
+let requestRate = null;
+// Requests a second between two polls, smoothed so one burst does not jump it.
+function nextRequestRate(previous, count, atMs, smoothed) {
+  if (!previous || !(atMs > previous.at) || count < previous.count) return smoothed;
+  const rate = (count - previous.count) / ((atMs - previous.at) / 1000);
+  return smoothed == null ? rate : smoothed + 0.3 * (rate - smoothed);
+}
+
+function busiestClients(clients, limit = 3) {
+  return (clients || []).filter(c => c.host !== '127.0.0.1' && c.host !== '::1' && Number(c.ntp) > 0)
+    .sort((a, b) => Number(b.ntp) - Number(a.ntp)).slice(0, limit);
+}
+
+function renderClientInsights(d) {
+  const count = Number(d.serverstats && d.serverstats.ntp_packets_received);
+  if (Number.isFinite(count)) {
+    const at = performance.now();
+    requestRate = nextRequestRate(lastRequests, count, at, requestRate);
+    lastRequests = { count, at };
+  }
+  setText('cl-rate', requestRate == null ? null : requestRate < 10 ? requestRate.toFixed(2) : requestRate.toFixed(0));
+  const busiest = busiestClients(d.clients);
+  setText('cl-busiest', busiest.length === 0 ? null
+    : busiest.map(c => `${c.host} (${Number(c.ntp).toLocaleString()})`).join(' · '));
+}
+
+// ============================================================================
+// Use this server: the lines to paste into a client. Shown when the site has
+// named the server (--ntp-name), or by its address to viewers on its network.
+// ============================================================================
+function setupLines(name, nts) {
+  return [
+    { system: 'chrony', line: `server ${name} iburst${nts ? ' nts' : ''}`, where: 'in /etc/chrony/chrony.conf, then restart chrony' },
+    { system: 'systemd-timesyncd', line: `NTP=${name}`, where: 'under [Time] in /etc/systemd/timesyncd.conf' },
+    { system: 'Windows', line: `w32tm /config /manualpeerlist:"${name}" /syncfromflags:manual /update`, where: 'in a command prompt run as administrator' },
+    { system: 'macOS', line: `sudo systemsetup -setnetworktimeserver ${name}`, where: 'in Terminal' },
+    { system: 'Routers and other devices', line: name, where: 'as the NTP or time server in their settings' },
+  ];
+}
+
+let useCardKey = null;
+function renderUseCard(d) {
+  const card = document.getElementById('use-card');
+  if (!card) return;
+  const ip = d.system && d.system.ip && d.system.ip !== '—' ? d.system.ip : null;
+  const name = d.ntp_name || (d.redacted ? null : ip);
+  const nts = !!(d.ntp_name && d.expiries && d.expiries.nts_cert);
+  card.hidden = !name;
+  const key = `${name}|${nts}`;
+  if (!name || key === useCardKey) return;
+  useCardKey = key;
+  setText('use-note', d.ntp_name
+    ? (nts ? 'NTS (authenticated time) is available under this name; the chrony line below uses it.' : 'Point a device at this server with one of these.')
+    : 'For devices on this network. Point one at this server with one of these.');
+  const box = document.getElementById('use-lines');
+  box.textContent = '';
+  for (const item of setupLines(name, nts)) {
+    const row = document.createElement('div');
+    row.className = 'use-row';
+    const system = document.createElement('span');
+    system.className = 'use-system';
+    system.textContent = item.system;
+    const code = document.createElement('code');
+    code.textContent = item.line;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = 'Copy';
+    copy.addEventListener('click', () => {
+      if (!navigator.clipboard) return;
+      navigator.clipboard.writeText(item.line).then(() => {
+        copy.textContent = 'Copied';
+        setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+      }).catch(() => {});
+    });
+    const where = document.createElement('span');
+    where.className = 'use-where';
+    where.textContent = item.where;
+    row.append(system, code, copy, where);
+    box.appendChild(row);
+  }
+}
+
+// ============================================================================
+// Sound: a tick each second, or the six pips before the hour, timed by the
+// server's clock (not this device's) and played as exactly as the browser's
+// audio allows. Off until asked for: browsers only let a page make sound
+// after a click.
+// ============================================================================
+let audio = null;
+let soundMode = 'off';
+let soundScheduledTo = 0;     // the last second (epoch) a sound was arranged for
+
+// What to play at the start of a given second: nothing, a tick, a short pip
+// (the five seconds before the hour) or the long pip on the hour.
+function soundAt(mode, epochSecond) {
+  const inHour = ((epochSecond % 3600) + 3600) % 3600;
+  if (mode === 'tick') return { hz: 1000, seconds: 0.012, loud: 0.15 };
+  if (mode === 'pips' && inHour >= 3595) return { hz: 1000, seconds: 0.1, loud: 0.3 };
+  if (mode === 'pips' && inHour === 0) return { hz: 1000, seconds: 0.5, loud: 0.3 };
+  return null;
+}
+
+function scheduleSounds() {
+  if (!audio || soundMode === 'off') return;
+  const nowMs = serverNow().getTime();
+  for (let second = Math.max(soundScheduledTo + 1, Math.ceil(nowMs / 1000)); second * 1000 - nowMs < 1500; second++) {
+    soundScheduledTo = second;
+    const sound = soundAt(soundMode, second);
+    if (!sound) continue;
+    const at = audio.currentTime + (second * 1000 - nowMs) / 1000;
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.frequency.value = sound.hz;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(sound.loud, at + 0.002);
+    gain.gain.setValueAtTime(sound.loud, at + sound.seconds - 0.004);
+    gain.gain.linearRampToValueAtTime(0, at + sound.seconds);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(at);
+    osc.stop(at + sound.seconds + 0.01);
+  }
+}
+setInterval(scheduleSounds, 250);
+
+document.querySelectorAll('#sound-switch button').forEach(button => {
+  button.addEventListener('click', () => {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    soundMode = Audio ? button.dataset.sound : 'off';
+    if (soundMode !== 'off') {
+      audio = audio || new Audio();
+      if (audio.state === 'suspended') audio.resume();
+      soundScheduledTo = 0;
+    }
+    document.querySelectorAll('#sound-switch button').forEach(b => {
+      const on = b.dataset.sound === soundMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  });
+});
+
+// ============================================================================
+// Wall display faces (?display, or ?display=analogue, flip, binary).
+// ============================================================================
+const FACES = ['digital', 'analogue', 'flip', 'binary'];
+let face = 'digital';
+
+// Where the three hands point, in degrees clockwise from 12. The second hand
+// sweeps: it uses the milliseconds too.
+function handAngles(hours, minutes, seconds, ms) {
+  const s = seconds + ms / 1000;
+  const m = minutes + s / 60;
+  return { hour: ((hours % 12) + m / 60) * 30, minute: m * 6, second: s * 6 };
+}
+
+// "14:07:09" as six columns of four lights, most significant at the top:
+// each digit in binary.
+function binaryColumns(hms) {
+  return hms.replace(/:/g, '').split('').map(digit => [8, 4, 2, 1].map(bit => (Number(digit) & bit) !== 0));
+}
+
+function buildFace() {
+  const el = document.getElementById('face');
+  if (!el) return;
+  el.hidden = face === 'digital';
+  document.body.classList.toggle('face-other', face !== 'digital');
+  el.className = 'face face-' + face;
+  if (face === 'analogue') {
+    const marks = Array.from({ length: 60 }, (_, i) => {
+      const a = i * 6 * Math.PI / 180;
+      const inner = i % 5 === 0 ? 82 : 90;
+      return `<line class="${i % 5 === 0 ? 'hour-mark' : 'mark'}" x1="${(100 + inner * Math.sin(a)).toFixed(1)}" y1="${(100 - inner * Math.cos(a)).toFixed(1)}" x2="${(100 + 95 * Math.sin(a)).toFixed(1)}" y2="${(100 - 95 * Math.cos(a)).toFixed(1)}"></line>`;
+    }).join('');
+    el.innerHTML = `<svg viewBox="0 0 200 200" role="img" aria-label="Analogue clock">` +
+      `<circle class="dial" cx="100" cy="100" r="98"></circle>${marks}` +
+      `<line class="hand hour" id="hand-hour" x1="100" y1="100" x2="100" y2="48"></line>` +
+      `<line class="hand minute" id="hand-minute" x1="100" y1="100" x2="100" y2="20"></line>` +
+      `<line class="hand second" id="hand-second" x1="100" y1="118" x2="100" y2="14"></line>` +
+      `<circle class="hub" cx="100" cy="100" r="4"></circle></svg>`;
+  } else if (face === 'flip') {
+    el.innerHTML = [0, 1, 2].map(g => `<span class="flip-pair"><span class="flip-card" id="flip-${g * 2}">0</span>` +
+      `<span class="flip-card" id="flip-${g * 2 + 1}">0</span></span>`).join('');
+  } else if (face === 'binary') {
+    el.innerHTML = Array.from({ length: 6 }, (_, c) => `<span class="bin-col${c % 2 === 0 && c ? ' gap' : ''}">` +
+      [0, 1, 2, 3].map(r => `<span class="bin-dot" id="bin-${c}-${r}"></span>`).join('') + '</span>').join('');
+  } else {
+    el.textContent = '';
+  }
+}
+
+let faceShown = '';
+function updateFace(hms, ms) {
+  if (face === 'digital') return;
+  if (face === 'analogue') {
+    const [h, m, s] = hms.split(':').map(Number);
+    const angles = handAngles(h, m, s, REDUCED_MOTION ? 0 : ms);
+    for (const hand of ['hour', 'minute', 'second']) {
+      const el = document.getElementById('hand-' + hand);
+      if (el) el.setAttribute('transform', `rotate(${angles[hand].toFixed(2)} 100 100)`);
+    }
+    return;
+  }
+  if (hms === faceShown) return;
+  faceShown = hms;
+  if (face === 'flip') {
+    hms.replace(/:/g, '').split('').forEach((digit, i) => setText('flip-' + i, digit));
+  } else {
+    binaryColumns(hms).forEach((column, c) => column.forEach((on, r) => {
+      const dot = document.getElementById(`bin-${c}-${r}`);
+      if (dot) dot.classList.toggle('on', on);
+    }));
+  }
+}
+
+function setFace(name) {
+  face = FACES.includes(name) ? name : 'digital';
+  faceShown = '';
+  buildFace();
+  document.querySelectorAll('#face-switch button').forEach(b => {
+    const on = b.dataset.face === face;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+if (DISPLAY_MODE) {
+  let wanted = new URLSearchParams(window.location ? window.location.search : '').get('display');
+  if (!FACES.includes(wanted)) {
+    try { wanted = localStorage.getItem('face'); } catch (e) { /* private mode */ }
+  }
+  setFace(wanted);
+  document.querySelectorAll('#face-switch button').forEach(button => {
+    button.addEventListener('click', () => {
+      setFace(button.dataset.face);
+      try { localStorage.setItem('face', face); } catch (e) { /* private mode */ }
+    });
+  });
+}
+
 let prog = document.getElementById('refresh-progress');
 function startProgress() {
   prog.style.transition = 'none';
@@ -2065,6 +2816,32 @@ function startProgress() {
 // Add or edit entries here, then attachTooltips() picks them up automatically.
 // ============================================================================
 const GLOSSARY = {
+  // Clock stability
+  'Allan deviation (against GPS)': 'The standard measure of how steady a clock is: how much its rate differs between one stretch of time and the next, for stretches of each length along the bottom. Lower is steadier. Here it is the server\'s clock measured against the GPS pulse, from one reading a minute over the last week. A line falling steadily to the right is a clock held firmly to GPS: its errors do not build up.',
+  'If GPS were lost now': 'Without GPS the clock keeps the rate it last had and slowly drifts. This says how far, from how the clock\'s rate actually wandered over the last three days.',
+  'After 1 hour': 'How far off the clock would be an hour after losing GPS: the usual case, and a bad one (95% of cases are better).',
+  'After 6 hours': 'How far off the clock would be six hours after losing GPS: the usual case, and a bad one (95% of cases are better).',
+  'After a day': 'How far off the clock would be a day after losing GPS: the usual case, and a bad one (95% of cases are better).',
+  'PPS offset spread (24 h)': 'How the last day\'s readings of the GPS pulse against the clock are spread. A tall narrow hump centred on zero is a steady clock; a wide or lopsided one means jitter or something pulling it. The widest half-percent on each side is left off.',
+  'Typical size (RMS)': 'The usual size of the last day\'s PPS offsets (root mean square). Green under 10 µs, yellow under 1 ms, red above.',
+  '95% within': 'Nineteen readings in twenty over the last day were closer to zero than this.',
+  'Crystal against temperature': 'Each dot is a minute: the crystal\'s own rate error against temperature, with the line that fits it. chrony\'s temperature compensation cancels this slope.',
+  "Crystal's temperature effect": 'How much the crystal\'s rate changes per degree, fitted to the last three days.',
+  'Left after compensation': 'The slope still in chrony\'s frequency after its temperature compensation. Near zero means the compensation fits. Green under 0.02 ppm/°C, yellow under 0.05; above that, refit it with tools/fit_tempcomp.py.',
+
+  // Satellites: forecast, score
+  'Sky forecast (next 24 h)': 'How many satellites the fix should have over the next day. GPS satellites return to the same place in the sky 3 minutes 56 seconds earlier each day, so this is the last 24 hours moved on by that much. Other systems repeat less often, so with them it is rougher.',
+  'Antenna score': 'How much of what passes overhead the antenna hears, out of 100: the share of satellites more than 10° up that have a signal, a weak one counting as part. It follows the last week or so, so moving the antenna shows within days. Green from 75, yellow from 50.',
+
+  // Clients and setup
+  'Requests per second': 'NTP requests answered each second, averaged over the last few polls.',
+  'Using NTS (24 h)': 'The share of the last day\'s requests that were NTS-authenticated.',
+  'Busiest clients': 'The clients that have asked most since chrony started, with their request counts.',
+  'Use this server': 'Lines to paste into a device so it takes its time from this server.',
+
+  // Time
+  'Time scales': 'The same instant on different clocks. UTC is civil time. TAI is atomic time, never adjusted. GPS time was set equal to UTC in 1980 and has had no leap seconds since. Unix time counts seconds since 1970, the Modified Julian date days since 17 November 1858.',
+  'Sound': 'Tick: a click each second. Pips: five short tones and a long one, the long one starting on the hour. Both are timed by the server\'s clock, not this device\'s, and arrive as promptly as your device\'s audio allows (usually within a few hundredths of a second).',
   // Header meta
   'Status': '"Serving time" means chrony has a synchronised source and is serving time. "Not synced" means it has none. "No connection" means this page cannot reach the dashboard server, so everything shown is old.',
   'Theme': 'Light or dark colours. Auto follows your device\'s setting. Your choice is remembered in this browser.',
@@ -2301,3 +3078,5 @@ fetchSkymap();
 setInterval(fetchSkymap, SKYMAP_REFRESH_MS);
 fetchTrails();
 setInterval(fetchTrails, TRAILS_REFRESH_MS);
+fetchStability();
+setInterval(fetchStability, STABILITY_REFRESH_MS);

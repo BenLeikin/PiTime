@@ -566,3 +566,104 @@ test('satellites: shapes, numbers and picking', () => {
   assert.match(page.satDescription({ prn: 9, gnss: 'GPS', ss: 40.2, used: true, el: 33.6, az: 211.2 }),
     /^GPS 9\nused in the fix \u00b7 40 dB-Hz\n34\u00b0 up \u00b7 bearing 211\u00b0$/);
 });
+
+test('sun: overhead point, direction from the antenna, and the edge of night', () => {
+  const { page } = loadPage();
+  // The March equinox of 2026 (20 March, 14:46 UTC): the sun is over the equator.
+  const [lat, lon] = page.subsolarPoint(Date.UTC(2026, 2, 20, 14, 46));
+  assert.ok(Math.abs(lat) < 0.3, `declination ${lat}`);
+  assert.ok(Math.abs(lon - (-39.6)) < 1.5, `longitude ${lon}`);        // 12:00 minus 14:46, less 7.4 min
+  // The June solstice: 23.4 degrees north. At 12:00 UTC it is near Greenwich's meridian.
+  const june = page.subsolarPoint(Date.UTC(2026, 5, 21, 12, 0));
+  assert.ok(Math.abs(june[0] - 23.44) < 0.1 && Math.abs(june[1]) < 1.5);
+  // Seen from right under it the sun is overhead; a quarter of the way round, on the horizon.
+  assert.ok(page.directionTo([10, 20], [10, 20]).el > 89.99);
+  const east = page.directionTo([0, 0], [0, 90]);
+  assert.ok(Math.abs(east.el) < 1e-6 && Math.abs(east.az - 90) < 1e-6);
+  const north = page.directionTo([40, -100], [60, -100]);
+  assert.ok(Math.abs(north.el - 70) < 1e-6 && Math.abs(north.az) < 1e-6);
+  // Night's edge is a quarter of the way round from the sun: at the sun's own
+  // longitude it is 90 degrees of latitude away.
+  assert.ok(Math.abs(page.nightEdge([20, 0], 0) - (-70)) < 1e-6);
+  assert.ok(Math.abs(page.nightEdge([20, 0], 180) - 70) < 1e-6);
+});
+
+test('sky forecast: yesterday moved on by a sidereal day', () => {
+  const { page } = loadPage();
+  const used = Array.from({ length: 360 }, (_, i) => 8 + (i === 100 ? -3 : 0) + (i === 200 ? 4 : 0));
+  const forecast = page.skyForecast({ start: 1000, step: 240, fields: { sats_used: used } });
+  assert.strictEqual(forecast.times[0], 1000 + 120 + 86164);
+  assert.deepStrictEqual({ ...forecast.low }, { value: 5, at: 1000 + 100.5 * 240 + 86164 });
+  assert.strictEqual(forecast.high.value, 12);
+  assert.strictEqual(page.skyForecast({ start: 0, step: 240, fields: { sats_used: [8, null, 9] } }), null);
+  assert.strictEqual(page.skyForecast(null), null);
+});
+
+test('replay: where satellites were, and their tails then', () => {
+  const { page } = loadPage();
+  const sats = [
+    { prn: 7, gnss: 'GPS', points: [[1000, 40, 180, 38, 1, -3.2, -122.2], [1240, 41, 181, 0, 0, -3.0, -122.0]] },
+    { prn: 9, gnss: 'GPS', points: [[100, 10, 20, 30, 1]] }];
+  const at = page.replaySatsAt(sats, 1100);
+  assert.strictEqual(at.length, 1);                                // 9 was last seen too long before
+  assert.deepStrictEqual({ ...at[0], ground: [...at[0].ground] },
+    { prn: 7, gnss: 'GPS', el: 40, az: 180, ss: 38, used: true, ground: [-3.2, -122.2] });
+  assert.strictEqual(page.replaySatsAt(sats, 1300)[0].used, false);
+  assert.strictEqual(page.replaySatsAt(sats, 900).length, 0);       // before its first point
+  assert.strictEqual(page.replaySatsAt(sats, 150)[0].ground, undefined);
+  assert.deepStrictEqual(page.replayTail(sats[0].points, 1100).map(p => [...p]), [[1000, 40, 180, -3.2, -122.2]]);
+  assert.strictEqual(page.replayTail(sats[0].points, 1240 + 7300).length, 0);
+});
+
+test('time scales, GPS week rollover and the antenna score line', () => {
+  const { page } = loadPage();
+  const ms = Date.UTC(2026, 11, 1, 17, 0, 0);
+  const scales = Object.fromEntries([...page.timeScales(ms, 37)].map(s => [s.name, s]));
+  assert.strictEqual(scales.UTC.value, '17:00:00');
+  assert.strictEqual(scales.TAI.value, '17:00:37');
+  assert.strictEqual(scales['GPS time'].value, '17:00:18');
+  assert.strictEqual(scales['GPS week'].value, '2447');             // 1 Dec 2026 is in GPS week 2447
+  assert.strictEqual(scales['Unix time'].value, String(ms / 1000));
+  assert.strictEqual(scales['Modified Julian date'].value, '61375.70833');
+  assert.strictEqual(scales['Day of year'].value, '335');
+  assert.strictEqual(page.timeScales(ms, null)[1].value, '\u2014');   // no leap table: TAI unknown
+  assert.strictEqual(page.nextGpsRollover(ms).toISOString().slice(0, 10), '2038-11-21');
+  assert.strictEqual(page.antennaScoreText({ score: 78.4, scores: [[0, 64.2], [8 * 86400, 70]] }, 9 * 86400), '78 of 100 (64 a week ago)');
+  assert.strictEqual(page.antennaScoreText({ score: 78.4, scores: [] }, 0), '78 of 100');
+  assert.strictEqual(page.antennaScoreText({ score: null }, 0), 'collecting');
+});
+
+test('clients: request rate, busiest, and the lines to paste', () => {
+  const { page } = loadPage();
+  assert.strictEqual(page.nextRequestRate(null, 100, 5000, null), null);              // nothing to compare with
+  assert.strictEqual(page.nextRequestRate({ count: 100, at: 0 }, 150, 5000, null), 10);
+  assert.strictEqual(page.nextRequestRate({ count: 100, at: 0 }, 150, 5000, 20), 17);  // eased towards 10
+  assert.strictEqual(page.nextRequestRate({ count: 100, at: 0 }, 5, 5000, 20), 20);    // chrony restarted
+  const busy = page.busiestClients([{ host: '127.0.0.1', ntp: '999' }, { host: 'a', ntp: '5' },
+    { host: 'b', ntp: '50' }, { host: 'c', ntp: '0' }, { host: 'd', ntp: '7' }, { host: 'e', ntp: '6' }]);
+  assert.deepStrictEqual([...busy].map(c => c.host), ['b', 'd', 'e']);
+  const lines = [...page.setupLines('time.example.org', true)];
+  assert.strictEqual(lines[0].line, 'server time.example.org iburst nts');
+  assert.strictEqual(page.setupLines('10.0.0.16', false)[0].line, 'server 10.0.0.16 iburst');
+  assert.match(lines[2].line, /manualpeerlist:"time.example.org"/);
+});
+
+test('sound and clock faces', () => {
+  const { page } = loadPage();
+  const hour = 1_800_000_000 - (1_800_000_000 % 3600);
+  assert.strictEqual(page.soundAt('off', hour), null);
+  assert.strictEqual(page.soundAt('tick', hour + 17).seconds, 0.012);
+  assert.strictEqual(page.soundAt('pips', hour + 17), null);
+  // Five short pips, then the long one starting on the hour.
+  assert.deepStrictEqual([-6, -5, -4, -3, -2, -1, 0, 1].map(d => (page.soundAt('pips', hour + d) || {}).seconds || 0),
+    [0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.5, 0]);
+  assert.deepStrictEqual({ ...page.handAngles(3, 0, 0, 0) }, { hour: 90, minute: 0, second: 0 });
+  assert.deepStrictEqual({ ...page.handAngles(18, 30, 15, 500) }, { hour: 180 + 15.129166666666666, minute: 181.55, second: 93 });
+  assert.deepStrictEqual([...page.binaryColumns('19:05:37')].map(c => [...c].map(Number).join('')),
+    ['0001', '1001', '0000', '0101', '0011', '0111']);
+  assert.strictEqual(page.ratioText(1.42e-9), '1.4\u00d710\u207b\u2079');
+  assert.strictEqual(page.ratioText(3e-12), '3.0\u00d710\u207b\u00b9\u00b2');
+  assert.strictEqual(page.spanText(60), '1 min');
+  assert.strictEqual(page.spanText(16560), '4.6 h');
+  assert.strictEqual(page.holdoverText({ typical_s: 1.2e-5, bad_s: 4e-5 }), 'typically 12.00 \u00b5s, up to 40.00 \u00b5s');
+});

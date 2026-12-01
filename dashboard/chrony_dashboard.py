@@ -1044,6 +1044,31 @@ def get_leap_table_expiry():
     return None
 
 
+LEAP_FILE = "/usr/share/zoneinfo/leap-seconds.list"
+_tai_cache = {"at": -1e9, "value": None}
+
+
+def tai_minus_utc(now=None, path=LEAP_FILE, max_age_s=3600):
+    """How many seconds TAI is ahead of UTC now, from the system's leap-second
+    table (37 since 2017), or None if the table cannot be read. GPS time is
+    always 19 s behind TAI."""
+    if now is None and time.monotonic() - _tai_cache["at"] < max_age_s:
+        return _tai_cache["value"]
+    ntp_now = (time.time() if now is None else now) + 2208988800
+    offset = None
+    try:
+        with open(path) as f:
+            for line in f:
+                fields = line.split("#")[0].split()
+                if len(fields) >= 2 and int(fields[0]) <= ntp_now:
+                    offset = int(fields[1])
+    except (OSError, ValueError) as e:
+        warn("leap-tai", f"cannot read {path}: {e}")
+    if now is None:
+        _tai_cache.update(at=time.monotonic(), value=offset)
+    return offset
+
+
 def get_uptime():
     """System uptime worded like `uptime -p`, read from /proc (no subprocess)."""
     try:
@@ -1283,6 +1308,9 @@ def get_all_data():
     data["sync"] = SYNC.note(data["tracking"], CONFIG["pps_refid"], data["sources"])
     data["health"] = compute_health(data["tracking"], data["sources"], data["gps"],
                                     data["expiries"])
+    data["tai_minus_utc"] = tai_minus_utc()
+    # The name clients should use for this server, if the site gave one.
+    data["ntp_name"] = CONFIG.get("ntp_name")
     return data
 
 
@@ -1594,6 +1622,216 @@ HISTORY = HistoryStore()
 _history_cache = {}   # range name -> (monotonic time, response)
 
 
+# ============================================================================
+# Clock stability: what the minute-by-minute history says about the clock.
+# ============================================================================
+TEMPCOMP_LOG = "/var/log/chrony/tempcomp.log"
+
+
+def minute_grid(rows, start, minutes):
+    """Rows of (ts, value) as a list with one slot per minute from `start`;
+    None where there is no row or no value."""
+    grid = [None] * minutes
+    for ts, value in rows:
+        i = int((ts - start) // 60)
+        if 0 <= i < minutes and value is not None:
+            grid[i] = value
+    return grid
+
+
+def allan_deviation(phase, tau0):
+    """Overlapping Allan deviation of a clock from its time error.
+
+    `phase` is the time error in seconds every `tau0` seconds, None where it
+    is not known. Returns [[tau, deviation, terms], ...] for tau = tau0 times
+    1, 2, 4, ... as far as there are at least 30 terms to average.
+    """
+    out = []
+    n, m = len(phase), 1
+    while 2 * m < n:
+        total, terms = 0.0, 0
+        for i in range(n - 2 * m):
+            a, b, c = phase[i], phase[i + m], phase[i + 2 * m]
+            if a is None or b is None or c is None:
+                continue
+            total += (c - 2 * b + a) ** 2
+            terms += 1
+        if terms >= 30:
+            tau = m * tau0
+            out.append([tau, math.sqrt(total / (2 * terms)) / tau, terms])
+        m *= 2
+    return out
+
+
+def percentile(ordered, share):
+    """The value `share` (0 to 1) of the way through a sorted list."""
+    if not ordered:
+        return None
+    return ordered[min(len(ordered) - 1, max(0, round(share * (len(ordered) - 1))))]
+
+
+def offset_histogram(values, bins=41):
+    """How the offsets are spread: counts in equal bins between the 0.5th and
+    99.5th percentile (so a few wild values do not flatten the picture)."""
+    ordered = sorted(v for v in values if v is not None)
+    if len(ordered) < 30:
+        return None
+    lo, hi = percentile(ordered, 0.005), percentile(ordered, 0.995)
+    if hi <= lo:
+        return None
+    counts = [0] * bins
+    for v in ordered:
+        if lo <= v <= hi:
+            counts[min(bins - 1, int((v - lo) / (hi - lo) * bins))] += 1
+    mean = sum(ordered) / len(ordered)
+    return {"lo": lo, "hi": hi, "counts": counts, "n": len(ordered),
+            "median": percentile(ordered, 0.5),
+            "rms": math.sqrt(sum(v * v for v in ordered) / len(ordered)),
+            "std": math.sqrt(sum((v - mean) ** 2 for v in ordered) / len(ordered)),
+            "p95_abs": percentile(sorted(abs(v) for v in ordered), 0.95)}
+
+
+def holdover_forecast(frequency, spans=(3600, 6 * 3600, 86400), every=10):
+    """How far the clock would drift if GPS were lost, from how its frequency
+    behaved while GPS was there.
+
+    `frequency` is chrony's frequency in ppm for each minute (None for gaps).
+    Without GPS chrony holds the frequency it last had, so the time error
+    after a span is the sum of how far the true frequency then wanders from
+    that. This replays the record: at each start (every `every` minutes) the
+    frequency is frozen and the error after each span worked out. Returns
+    [{"after_s", "typical_s", "bad_s", "runs"}] with the median and the 95th
+    percentile of the error's size; a span with too few complete runs is
+    left out.
+    """
+    n = len(frequency)
+    # Running sum with gaps bridged by the last known value, and a count of
+    # real values so runs with too many gaps can be skipped.
+    total, known, last = [0.0], [0], None
+    for value in frequency:
+        if value is not None:
+            last = value
+        total.append(total[-1] + (last if last is not None else 0.0))
+        known.append(known[-1] + (value is not None))
+    out = []
+    for span in spans:
+        steps = span // 60
+        errors = []
+        for start in range(0, n - steps, every):
+            frozen = frequency[start]
+            if frozen is None or known[start + steps + 1] - known[start + 1] < 0.9 * steps:
+                continue
+            drift_ppm_min = total[start + steps + 1] - total[start + 1] - steps * frozen
+            errors.append(abs(drift_ppm_min) * 60e-6)
+        if len(errors) >= 20:
+            errors.sort()
+            out.append({"after_s": span, "typical_s": percentile(errors, 0.5),
+                        "bad_s": percentile(errors, 0.95), "runs": len(errors)})
+    return out
+
+
+def read_tempcomp_log(path=TEMPCOMP_LOG, since=0, max_bytes=1_500_000):
+    """chrony's record of the temperature it read and the compensation it
+    applied: {minute: (degrees C, ppm)}. Empty if compensation is off."""
+    out = {}
+    try:
+        lines = _tail_lines(path, max_bytes)
+    except OSError:
+        return out            # no log: compensation is off, or not logged
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or not fields[0][:1].isdigit():
+            continue
+        try:
+            ts = datetime.strptime(f"{fields[0]} {fields[1]}", "%Y-%m-%d %H:%M:%S") \
+                .replace(tzinfo=UTC).timestamp()
+            if ts >= since:
+                out[int(ts // 60)] = (float(fields[2]) / 1000, float(fields[3]))
+        except ValueError:
+            continue
+    return out
+
+
+def line_fit(points):
+    """Least-squares line through [(x, y)]: (slope, intercept), or None."""
+    n = len(points)
+    if n < 3:
+        return None
+    mx = sum(x for x, _ in points) / n
+    my = sum(y for _, y in points) / n
+    vx = sum((x - mx) ** 2 for x, _ in points)
+    if vx <= 0:
+        return None
+    slope = sum((x - mx) * (y - my) for x, y in points) / vx
+    return slope, my - slope * mx
+
+
+def temperature_fit(rows, comp, max_points=300):
+    """The crystal's frequency against temperature, and whether chrony's
+    temperature compensation still fits it.
+
+    `rows` are (ts, frequency ppm, CPU degrees C) for minutes on GPS; `comp`
+    is read_tempcomp_log()'s record. With compensation on, chrony's frequency
+    has the compensation in it, so the crystal's own frequency is what is
+    left after taking it out, and chrony's frequency should no longer follow
+    temperature: the slope still left in it says how well the compensation
+    fits.
+    """
+    crystal, corrected = [], []
+    for ts, freq, cpu in rows:
+        if freq is None:
+            continue
+        logged = comp.get(int(ts // 60))
+        if logged is not None:
+            crystal.append((logged[0], freq - logged[1]))
+            corrected.append((logged[0], freq))
+        elif cpu is not None and not comp:
+            crystal.append((cpu, freq))
+    if len(crystal) < 60:
+        return None
+    fit = line_fit(crystal)
+    if fit is None:
+        return None           # the temperature never changed: nothing to fit
+    left = line_fit(corrected) if corrected else None
+    step = max(1, len(crystal) // max_points)
+    return {"compensated": bool(corrected), "n": len(crystal),
+            "points": [[round(t, 2), round(f, 4)] for t, f in crystal[::step]],
+            "crystal_ppm_per_c": round(fit[0], 4) if fit else None,
+            "intercept_ppm": round(fit[1], 4) if fit else None,
+            "left_ppm_per_c": round(left[0], 4) if left else None}
+
+
+def stability_report(now=None):
+    """Everything the page's clock stability section shows."""
+    now = int(now if now is not None else time.time())
+    week, days3 = 7 * 1440, 3 * 1440
+    rows = [r for r in HISTORY._rows(now - week * 60,
+                                     ["stratum", "pps_offset_s", "frequency_ppm", "temperature_c"])
+            if r[1] == 1]                                   # minutes on GPS only
+    start = now - week * 60
+    phase = minute_grid([(ts, pps) for ts, _, pps, _, _ in rows], start, week)
+    freq = minute_grid([(ts, f) for ts, _, _, f, _ in rows], now - days3 * 60, days3)
+    recent = [(ts, f, t) for ts, _, _, f, t in rows if ts >= now - days3 * 60]
+    return {
+        "minutes": sum(v is not None for v in phase),
+        "adev": [[tau, float(f"{dev:.4g}"), terms]
+                 for tau, dev, terms in allan_deviation(phase, 60)],
+        "histogram": offset_histogram(phase[-1440:]),
+        "holdover": holdover_forecast(freq),
+        "temperature": temperature_fit(recent, read_tempcomp_log(since=now - days3 * 60)),
+    }
+
+
+_stability_cache = {"at": -1e9, "value": None}
+
+
+def get_stability(max_age_s=600):
+    """stability_report(), worked out at most every ten minutes."""
+    if time.monotonic() - _stability_cache["at"] >= max_age_s:
+        _stability_cache.update(at=time.monotonic(), value=stability_report())
+    return _stability_cache["value"]
+
+
 class SkyMap:
     """Where in the sky satellites are heard, and where they never are.
 
@@ -1608,11 +1846,15 @@ class SkyMap:
     AZ_STEP = 10      # degrees
     EL_STEP = 10
     HALF_LIFE_S = 7 * 86400
+    GOOD_SNR = 35             # dB-Hz: a signal this strong counts in full
+    SCORE_MIN_PASSES = 5000   # satellite-minutes before a score means anything
+    SCORE_DAYS = 90
 
     def __init__(self, path=None, flush_s=600):
         self.path = path
         self.flush_s = flush_s
         self.cells = {}            # "az,el" -> [passes, heard, signal_sum, used]
+        self.scores = []           # [[day's epoch, antenna score that day], ...]
         self.updated = None
         self._lock = threading.Lock()
         self._loaded = False
@@ -1626,6 +1868,7 @@ class SkyMap:
             with open(self.path) as f:
                 data = json.load(f)
             self.cells = {k: list(v) for k, v in data.get("cells", {}).items()}
+            self.scores = [list(v) for v in data.get("scores", [])]
             self.updated = data.get("updated")
         except FileNotFoundError:
             pass
@@ -1639,7 +1882,8 @@ class SkyMap:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             tmp = self.path + ".tmp"
             with open(tmp, "w") as f:
-                json.dump({"updated": self.updated, "cells": self.cells}, f)
+                json.dump({"updated": self.updated, "cells": self.cells,
+                           "scores": self.scores}, f)
             os.replace(tmp, self.path)
         except OSError as e:
             warn("skymap-save", f"cannot save {self.path}: {e}")
@@ -1672,6 +1916,15 @@ class SkyMap:
             # Forget cells that have faded to nothing.
             for key in [k for k, c in self.cells.items() if c[0] < 0.01]:
                 del self.cells[key]
+            # Keep each day's antenna score, so moving the antenna shows up.
+            score = self._score()
+            if score is not None:
+                day = int(now // 86400) * 86400
+                if self.scores and self.scores[-1][0] == day:
+                    self.scores[-1][1] = score
+                else:
+                    self.scores.append([day, score])
+                    del self.scores[:-self.SCORE_DAYS]
             if time.monotonic() - self._last_flush >= self.flush_s:
                 self._save()
                 self._last_flush = time.monotonic()
@@ -1680,6 +1933,22 @@ class SkyMap:
         """Save now."""
         with self._lock:
             self._save()
+
+    def _score(self):
+        """How much of what passes overhead the antenna hears, 0 to 100.
+
+        Of the satellite-minutes counted more than 10 degrees up (lower down
+        satellites are often lost whatever the antenna), the share with a
+        signal, a weak signal counting as part: 35 dB-Hz or more is full
+        marks. None until there is a day's worth of counts.
+        """
+        passes = heard = 0.0
+        for key, (count, with_signal, strength, _used) in self.cells.items():
+            if int(key.split(",")[1]) < 10:
+                continue
+            passes += count
+            heard += min(with_signal, strength / self.GOOD_SNR)
+        return round(100 * heard / passes, 1) if passes >= self.SCORE_MIN_PASSES else None
 
     def report(self):
         """The grid for the page: one entry per cell that has seen satellites."""
@@ -1694,31 +1963,73 @@ class SkyMap:
                               "mean_snr": round(signal / heard, 1) if heard else None,
                               "used_pct": round(100 * used / passes, 1) if passes else None})
             return {"az_step": self.AZ_STEP, "el_step": self.EL_STEP,
-                    "half_life_days": self.HALF_LIFE_S / 86400, "cells": cells}
+                    "half_life_days": self.HALF_LIFE_S / 86400, "cells": cells,
+                    "score": self._score(), "scores": [list(v) for v in self.scores]}
 
 
 SKYMAP = SkyMap()
 
 
 class SkyTrails:
-    """Where each satellite has been in the sky over the last two hours.
+    """Where each satellite has been over the last day.
 
-    One point per satellite every two minutes: [time, elevation, azimuth] and,
-    while the antenna's position is known, the point on Earth it was over.
-    Kept in memory only; after a restart the trails grow back.
+    One point per satellite every two minutes: time, elevation, azimuth,
+    signal, whether it was in the fix and, while the antenna's position is
+    known, the point on Earth it was over. The page draws the last two hours
+    as each satellite's tail and replays the whole day. Kept in memory and
+    written to disk only when the service stops, to spare the SD card: a
+    restart keeps the day, a power cut loses it.
     """
 
-    KEEP_S = 2 * 3600
+    KEEP_S = 24 * 3600
+    TAIL_S = 2 * 3600
     SPACING_S = 110       # just under two minutes: the recorder ticks each minute
 
-    def __init__(self):
-        self.trails = {}   # prn -> {"gnss": name, "points": deque}
+    def __init__(self, path=None):
+        self.path = path
+        self.trails = {}   # prn -> {"gnss": name, "points": deque of [t, el, az, ss, used, ground]}
         self._lock = threading.Lock()
+        self._loaded = False
+
+    def _load(self):
+        self._loaded = True
+        if not self.path:
+            return
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+            for prn, trail in data.get("trails", {}).items():
+                self.trails[int(prn) if prn.lstrip("-").isdigit() else prn] = {
+                    "gnss": trail.get("gnss"),
+                    "points": collections.deque(list(pt) for pt in trail.get("points", []))}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            self.trails = {}
+            warn("trails", f"satellite trails {self.path} unreadable, starting empty: {e}")
+
+    def flush(self):
+        """Save now (called when the service stops)."""
+        if not self.path:
+            return
+        with self._lock:
+            try:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                tmp = self.path + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"trails": {str(prn): {"gnss": t["gnss"], "points": list(t["points"])}
+                                          for prn, t in self.trails.items()}}, f,
+                              separators=(",", ":"))
+                os.replace(tmp, self.path)
+            except OSError as e:
+                warn("trails-save", f"cannot save {self.path}: {e}")
 
     def add(self, satellites, now=None):
         """Note where the listed satellites are now."""
         now = time.time() if now is None else now
         with self._lock:
+            if not self._loaded:
+                self._load()
             for sat in satellites:
                 el, az = sat.get("el"), sat.get("az")
                 if el is None or az is None or el < 0:
@@ -1728,7 +2039,8 @@ class SkyTrails:
                 points = trail["points"]
                 if points and now - points[-1][0] < self.SPACING_S:
                     continue
-                points.append([int(now), round(el), round(az), *(sat.get("ground") or [])])
+                points.append([int(now), round(el), round(az), round(sat.get("ss") or 0),
+                               1 if sat.get("used") else 0, sat.get("ground")])
             for prn in list(self.trails):
                 points = self.trails[prn]["points"]
                 while points and now - points[0][0] > self.KEEP_S:
@@ -1736,12 +2048,32 @@ class SkyTrails:
                 if not points:
                     del self.trails[prn]
 
-    def report(self, with_ground=True):
-        """The trails for the page; without ground points for public viewers."""
+    def report(self, with_ground=True, now=None):
+        """Each satellite's tail: [time, elevation, azimuth] and, for viewers
+        who may know where the antenna is, the ground point's lat and lon."""
+        now = time.time() if now is None else now
         with self._lock:
-            return {"spacing_s": self.SPACING_S, "trails": [
+            if not self._loaded:
+                self._load()
+            out = []
+            for prn, trail in self.trails.items():
+                points = [[t, el, az, *((ground or []) if with_ground else [])]
+                          for t, el, az, _ss, _used, ground in trail["points"]
+                          if now - t <= self.TAIL_S]
+                if points:
+                    out.append({"prn": prn, "gnss": trail["gnss"], "points": points})
+            return {"spacing_s": self.SPACING_S, "trails": out}
+
+    def replay(self, with_ground=True):
+        """The whole day for the page's replay: every other point, each
+        [time, elevation, azimuth, signal, in the fix] and the ground point."""
+        with self._lock:
+            if not self._loaded:
+                self._load()
+            return {"keep_s": self.KEEP_S, "satellites": [
                 {"prn": prn, "gnss": trail["gnss"],
-                 "points": [list(pt) if with_ground else list(pt[:3]) for pt in trail["points"]]}
+                 "points": [[t, el, az, ss, used, *((ground or []) if with_ground else [])]
+                            for t, el, az, ss, used, ground in list(trail["points"])[::2]]}
                 for prn, trail in self.trails.items()]}
 
 
@@ -1761,6 +2093,91 @@ def _history_recorder(interval=60):
         except Exception:  # noqa: BLE001 - the recorder must outlive any bug
             log.exception("history: could not record a sample")
         time.sleep(interval - time.time() % interval)
+
+def metrics_text(data):
+    """A status snapshot as Prometheus text: numbers only, nothing that
+    identifies the site or its clients."""
+    t, gps = data.get("tracking", {}), data.get("gps", {})
+    stats, sync = data.get("serverstats", {}), data.get("sync") or {}
+    values = [
+        ("timeserver_info", "Dashboard version.", f'{{version="{__version__}"}}', 1),
+        ("timeserver_health", "0 OK, 1 degraded, 2 fault.", "",
+         HEALTH_CODES.get(data.get("health", {}).get("status"))),
+        ("timeserver_stratum", "NTP stratum.", "", safe_int(t.get("stratum"))),
+        ("timeserver_on_gps", "1 while the clock follows GPS.", "",
+         None if sync.get("on_gps") is None else int(bool(sync.get("on_gps")))),
+        ("timeserver_offset_seconds", "Last clock correction.", "", t.get("last_offset_s")),
+        ("timeserver_rms_offset_seconds", "RMS of recent corrections.", "",
+         t.get("rms_offset_s")),
+        ("timeserver_error_bound_seconds", "Most the clock could be off.", "",
+         sync.get("error_bound_s")),
+        ("timeserver_frequency_ppm", "Frequency error chrony corrects.", "",
+         t.get("frequency_ppm")),
+        ("timeserver_skew_ppm", "Uncertainty of that frequency.", "", t.get("skew_ppm")),
+        ("timeserver_root_delay_seconds", "Root delay.", "", t.get("root_delay_s")),
+        ("timeserver_root_dispersion_seconds", "Root dispersion.", "", t.get("root_dispersion_s")),
+        ("timeserver_gps_satellites_used", "Satellites in the fix.", "", gps.get("sats_used")),
+        ("timeserver_gps_satellites_visible", "Satellites in view.", "", gps.get("sats_visible")),
+        ("timeserver_gps_best_snr_dbhz", "Strongest signal in the fix.", "", gps.get("best_snr")),
+        ("timeserver_gps_hdop", "Horizontal dilution of precision.", "", gps.get("hdop")),
+        ("timeserver_cpu_temperature_celsius", "CPU temperature.", "",
+         data.get("system", {}).get("temperature_c")),
+        ("timeserver_ntp_packets_received_total", "NTP requests since chrony started.", "",
+         safe_int(stats.get("ntp_packets_received"))),
+        ("timeserver_ntp_packets_dropped_total", "NTP requests dropped.", "",
+         safe_int(stats.get("ntp_packets_dropped"))),
+        ("timeserver_clients", "Clients chrony has served.", "", len(data.get("clients", []))),
+    ]
+    lines = []
+    for name, help_text, labels, value in values:
+        if value is None:
+            continue
+        kind = "counter" if name.endswith("_total") else "gauge"
+        lines += [f"# HELP {name} {help_text}", f"# TYPE {name} {kind}",
+                  f"{name}{labels} {float(value):.12g}"]
+    return "\n".join(lines) + "\n"
+
+
+BADGE_COLOURS = {"OK": "#177a3a", "DEGRADED": "#8f6200", "FAULT": "#c62828"}
+
+
+def plain_seconds(x):
+    """A duration for people: "21 µs", "1.4 ms"."""
+    size = abs(x)
+    for limit, scale, unit in ((1e-6, 1e9, "ns"), (1e-3, 1e6, "µs"), (1, 1e3, "ms")):
+        if size < limit:
+            return f"{float(f'{x * scale:.2g}'):g} {unit}"
+    return f"{float(f'{x:.2g}'):g} s"
+
+
+def badge_svg(data):
+    """A small status image for a README or another page: "time server |
+    stratum 1 · ±21 µs", coloured by health."""
+    status = data.get("health", {}).get("status", "FAULT")
+    stratum = data.get("tracking", {}).get("stratum", "?")
+    bound = (data.get("sync") or {}).get("error_bound_s")
+    if status == "FAULT":
+        message = "not synced"
+    else:
+        message = f"stratum {stratum}"
+        if bound is not None:
+            message += f" · ±{plain_seconds(bound)}"
+    label = "time server"
+    # About 6.2 px a character at this size, plus padding.
+    lw, mw = round(len(label) * 6.2) + 12, round(len(message) * 6.2) + 12
+    colour = BADGE_COLOURS.get(status, BADGE_COLOURS["FAULT"])
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{lw + mw}" height="20" role="img" '
+        f'aria-label="{label}: {html_escape(message)}">'
+        f'<title>{label}: {html_escape(message)}</title>'
+        f'<rect width="{lw + mw}" height="20" rx="3" fill="#555"/>'
+        f'<rect x="{lw}" width="{mw}" height="20" rx="3" fill="{colour}"/>'
+        f'<rect x="{lw}" width="6" height="20" fill="{colour}"/>'
+        '<g fill="#fff" text-anchor="middle" font-family="Verdana,DejaVu Sans,sans-serif" '
+        'font-size="11">'
+        f'<text x="{lw / 2}" y="14">{label}</text>'
+        f'<text x="{lw + mw / 2}" y="14">{html_escape(message)}</text></g></svg>')
+
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -1865,9 +2282,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_json(self, data, status=200):
-        """Send `data` as a JSON response."""
-        body = json.dumps(data, default=str).encode()
-        self._send(status, body, "application/json")
+        """Send `data` as a JSON response, compressed if it is large and the
+        browser takes that."""
+        body = json.dumps(data, default=str, separators=(",", ":")).encode()
+        extra = None
+        if len(body) > 2000 and "gzip" in self.headers.get("Accept-Encoding", ""):
+            body = gzip.compress(body, 5)
+            extra = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+        self._send(status, body, "application/json", extra=extra)
 
     def _send_compressible(self, item, content_type, cache):
         extra = {"Vary": "Accept-Encoding"}
@@ -1921,6 +2343,28 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/trails":
             self.send_json(TRAILS.report(
                 with_ground=viewer_is_local(self.client_address[0], self.headers)))
+        elif path == "/api/replay":
+            self.send_json(TRAILS.replay(
+                with_ground=viewer_is_local(self.client_address[0], self.headers)))
+        elif path == "/api/stability":
+            try:
+                self.send_json(get_stability())
+            except Exception:  # noqa: BLE001 - answer 500 rather than drop the connection
+                log.exception("could not work out the stability report")
+                self.send_json({"error": "internal error"}, status=500)
+        elif path in ("/metrics", "/badge.svg"):
+            try:
+                data = STATUS_CACHE.get()
+            except Exception:  # noqa: BLE001 - see above
+                log.exception("could not build the status snapshot")
+                self.send_json({"error": "internal error"}, status=500)
+                return
+            if path == "/metrics":
+                self._send(200, metrics_text(data).encode(),
+                           "text/plain; version=0.0.4; charset=utf-8")
+            else:
+                self._send(200, badge_svg(data).encode(), "image/svg+xml; charset=utf-8",
+                           cache="max-age=60")
         elif path == "/api/time":
             # The server's clock, read as late as possible before answering,
             # for the page to work out how far the viewer's clock is off.
@@ -1984,17 +2428,23 @@ def main():
     parser.add_argument("--state-dir", default=VISITOR_DATA_DIR, metavar="DIR",
                         help="where visitor counts and history are kept "
                              f"(default: {VISITOR_DATA_DIR})")
+    parser.add_argument("--ntp-name", metavar="NAME",
+                        help="the name or address clients should use for this NTP "
+                             "server, shown on the page with setup lines "
+                             "(default: viewers on the local network see its IP address)")
     parser.add_argument("--timezone", metavar="NAME",
                         help="IANA time zone for the header clock "
                              "(default: this server's, e.g. America/Los_Angeles)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     CONFIG["pps_refid"] = args.pps_refid
+    CONFIG["ntp_name"] = args.ntp_name
     STATUS_CACHE.ttl = args.cache_ttl
     TRUSTED_PROXIES.update(args.trusted_proxy)
     VISITORS.path = os.path.join(args.state_dir, os.path.basename(VISITOR_FILE))
     HISTORY.path = os.path.join(args.state_dir, os.path.basename(HISTORY_FILE))
     SKYMAP.path = os.path.join(args.state_dir, "skymap.json")
+    TRAILS.path = os.path.join(args.state_dir, "trails.json")
     load_page(tz=args.timezone)
     threading.Thread(target=_gps_monitor, name="gps-monitor", daemon=True).start()
     threading.Thread(target=_history_recorder, name="history", daemon=True).start()
@@ -2012,6 +2462,7 @@ def main():
     finally:
         HISTORY.flush()
         SKYMAP.flush()
+        TRAILS.flush()
 
 
 if __name__ == "__main__":
