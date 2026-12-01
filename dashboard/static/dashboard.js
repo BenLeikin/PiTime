@@ -2273,7 +2273,8 @@ function renderStability(st) {
   const adev = st.adev || [];
   setText('adev-note', adev.length < 2 ? 'How steady the clock is against GPS, by how long it is averaged over.'
     : `${ratioText(adev[0][1])} over ${spanText(adev[0][0])}, ${ratioText(adev[adev.length - 1][1])} over ` +
-      `${spanText(adev[adev.length - 1][0])}. From ${st.minutes.toLocaleString()} minutes on GPS in the last week.`);
+      `${spanText(adev[adev.length - 1][0])}. From ${st.minutes.toLocaleString()} minutes on GPS in the last week` +
+      (st.left_out ? `; ${st.left_out} readings far outside the rest (restarts, clock steps) are left out.` : '.'));
   const hold = Object.fromEntries((st.holdover || []).map(e => [e.after_s, e]));
   setText('hold-1h', holdoverText(hold[3600]));
   setText('hold-6h', holdoverText(hold[21600]));
@@ -2281,7 +2282,8 @@ function renderStability(st) {
   setText('hold-note', (st.holdover || []).length === 0
     ? 'This needs a few hours of history on GPS.'
     : 'How far the clock would be off. Worked out by freezing the frequency at many moments in the last ' +
-      'three days and seeing where the clock would have gone; "up to" leaves out the worst 5%.');
+      'three days and seeing where the clock would have gone, with today\'s temperature compensation ' +
+      'throughout; "up to" leaves out the worst 5%.');
   const hist = st.histogram;
   setText('spread-rms', hist ? formatSecondsAsHuman(hist.rms) : null);
   setRating('spread-rms', hist ? rateOffset(hist.rms) : '');

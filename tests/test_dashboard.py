@@ -849,7 +849,9 @@ class StabilityTests(TempDirTest):
             applied = 0.12 * (temp - 45)
             rows.append((minute * 60, crystal + applied, temp + 0.4))
             comp[minute] = (temp, applied)
-        fit = cd.temperature_fit(rows, comp)
+        line = cd.current_compensation(comp, 599)
+        self.assertAlmostEqual(line[0], 0.12, places=6)
+        fit = cd.temperature_fit(rows, comp, line)
         self.assertTrue(fit["compensated"])
         self.assertAlmostEqual(fit["crystal_ppm_per_c"], -0.14, places=3)
         self.assertAlmostEqual(fit["left_ppm_per_c"], -0.02, places=3)
@@ -860,6 +862,45 @@ class StabilityTests(TempDirTest):
         self.assertAlmostEqual(plain["crystal_ppm_per_c"], -0.14, places=3)
         self.assertIsNone(plain["left_ppm_per_c"])
         self.assertIsNone(cd.temperature_fit(rows[:10], comp))
+        # A log that records temperatures but applies nothing: compensation is off.
+        self.assertIsNone(cd.current_compensation({m: (v[0], 0.0) for m, v in comp.items()}, 599))
+
+    def test_frequency_record_is_made_consistent_across_a_change_of_compensation(self):
+        # Compensation of 0.14 ppm/C goes on half way through. The crystal
+        # does nothing new, but what chrony logs stops following temperature.
+        rows, comp = [], {}
+        for minute in range(600):
+            temp = 45 + 2 * abs((minute % 200) / 100 - 1)      # up and down, smoothly
+            crystal = 8.0 - 0.14 * (temp - 45)
+            applied = 0.14 * (temp - 45) + 0.3 if minute >= 300 else 0.0
+            rows.append((minute * 60, crystal + applied, temp))
+            comp[minute] = (temp, applied)
+        line = cd.current_compensation(comp, 599, window_min=200)
+        steady = [f for _, f in cd.steady_frequency(rows, comp, line)]
+        self.assertAlmostEqual(max(steady) - min(steady), 0, places=6)      # one flat record
+        self.assertGreater(max(f for _, f, _ in rows) - min(f for _, f, _ in rows), 0.25)
+        # Minutes when chrony read a jumpy temperature (the raw sensor) are left out.
+        jumpy = dict(comp)
+        for minute in range(100, 160):
+            jumpy[minute] = (45 + (0.5 if minute % 2 else -0.5), comp[minute][1])
+        self.assertTrue(set(range(104, 160)) <= cd.rough_minutes(jumpy))
+        self.assertEqual(cd.rough_minutes(comp) & set(range(5, 95)), set())   # a smooth rise is fine
+        left_out = [f for (_, f), m in zip(cd.steady_frequency(rows, jumpy, line), range(600), strict=True)
+                    if 104 <= m < 160]
+        self.assertTrue(all(f is None for f in left_out))
+        # Without compensation in force the record is used as it is.
+        self.assertEqual(cd.steady_frequency(rows[:3], {}, None), [(ts, f) for ts, f, _ in rows[:3]])
+
+    def test_outliers_are_left_out(self):
+        values = [(i % 9 - 4) * 5e-8 for i in range(500)]
+        values[40], values[300] = 0.1, -0.004            # a step and a restart
+        values[7] = None
+        kept, dropped = cd.without_outliers(values)
+        self.assertEqual(dropped, 2)
+        self.assertEqual((kept[40], kept[300], kept[7]), (None, None, None))
+        self.assertEqual(kept[41], values[41])
+        # Too few readings to judge: nothing is dropped.
+        self.assertEqual(cd.without_outliers([1.0, 2.0, 500.0]), ([1.0, 2.0, 500.0], 0))
 
     def test_tempcomp_log_and_tai_offset(self):
         log = self.write("tempcomp.log", "=====\n   Date (UTC) Time        Temp.       Comp.\n=====\n"
@@ -886,6 +927,7 @@ class StabilityTests(TempDirTest):
                 mock.patch.object(cd, "read_tempcomp_log", lambda since=0: {}):
             report = cd.stability_report(now=now)
         self.assertGreater(report["minutes"], 4000)
+        self.assertEqual(report["left_out"], 0)
         self.assertEqual(report["adev"][0][0], 60)
         self.assertEqual(len(report["histogram"]["counts"]), 41)
         self.assertEqual([h["after_s"] for h in report["holdover"]], [3600, 21600, 86400])

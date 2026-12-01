@@ -1663,6 +1663,22 @@ def allan_deviation(phase, tau0):
     return out
 
 
+def without_outliers(values, floor=1e-6):
+    """`values` with readings far from the rest replaced by None, and how many
+    were: those further from the median than the larger of `floor` and ten
+    times the usual distance from it. A chrony restart or a clock step leaves
+    a few readings thousands of times the size of the rest, and they would
+    otherwise decide every figure worked out from the record."""
+    known = sorted(v for v in values if v is not None)
+    if len(known) < 10:
+        return list(values), 0
+    middle = known[len(known) // 2]
+    usual = sorted(abs(v - middle) for v in known)[len(known) // 2]
+    limit = max(floor, 10 * usual)
+    kept = [v if v is None or abs(v - middle) <= limit else None for v in values]
+    return kept, sum(a is not None and b is None for a, b in zip(values, kept, strict=True))
+
+
 def percentile(ordered, share):
     """The value `share` (0 to 1) of the way through a sorted list."""
     if not ordered:
@@ -1766,25 +1782,32 @@ def line_fit(points):
     return slope, my - slope * mx
 
 
-def temperature_fit(rows, comp, max_points=300):
+def current_compensation(comp, now_minute, window_min=1440):
+    """The compensation chrony applies now, as (ppm per degree, ppm at zero
+    degrees), read off the last day of its own log; None if it applies none."""
+    recent = [value for minute, value in comp.items() if minute >= now_minute - window_min]
+    line = line_fit(recent)
+    return line if line and abs(line[0]) > 1e-6 else None
+
+
+def temperature_fit(rows, comp, line=None, max_points=300):
     """The crystal's frequency against temperature, and whether chrony's
     temperature compensation still fits it.
 
-    `rows` are (ts, frequency ppm, CPU degrees C) for minutes on GPS; `comp`
-    is read_tempcomp_log()'s record. With compensation on, chrony's frequency
-    has the compensation in it, so the crystal's own frequency is what is
-    left after taking it out, and chrony's frequency should no longer follow
-    temperature: the slope still left in it says how well the compensation
-    fits.
+    `rows` are (ts, frequency ppm, CPU degrees C) for minutes on GPS, `comp`
+    is read_tempcomp_log()'s record and `line` current_compensation(). While
+    chrony compensates, its frequency has the compensation in it, so the
+    crystal's own frequency is what is left after taking out what was applied
+    that minute. The crystal's slope plus the compensation's is what today's
+    compensation leaves uncorrected.
     """
-    crystal, corrected = [], []
+    crystal = []
     for ts, freq, cpu in rows:
         if freq is None:
             continue
         logged = comp.get(int(ts // 60))
         if logged is not None:
             crystal.append((logged[0], freq - logged[1]))
-            corrected.append((logged[0], freq))
         elif cpu is not None and not comp:
             crystal.append((cpu, freq))
     if len(crystal) < 60:
@@ -1792,13 +1815,55 @@ def temperature_fit(rows, comp, max_points=300):
     fit = line_fit(crystal)
     if fit is None:
         return None           # the temperature never changed: nothing to fit
-    left = line_fit(corrected) if corrected else None
     step = max(1, len(crystal) // max_points)
-    return {"compensated": bool(corrected), "n": len(crystal),
+    return {"compensated": line is not None, "n": len(crystal),
             "points": [[round(t, 2), round(f, 4)] for t, f in crystal[::step]],
-            "crystal_ppm_per_c": round(fit[0], 4) if fit else None,
-            "intercept_ppm": round(fit[1], 4) if fit else None,
-            "left_ppm_per_c": round(left[0], 4) if left else None}
+            "crystal_ppm_per_c": round(fit[0], 4), "intercept_ppm": round(fit[1], 4),
+            "left_ppm_per_c": round(fit[0] + line[0], 4) if line else None}
+
+
+def rough_minutes(comp, window=10, limit=0.15):
+    """Minutes when the temperature chrony read was jumping about: the CPU's
+    sensor read directly, rather than the steady average timeserver-tempfilter
+    provides. A reading that jumps by half a degree says little about what
+    the crystal was doing, so those minutes cannot be made consistent with
+    the rest."""
+    rough = set()
+    recent = collections.deque(maxlen=window)
+    previous = None
+    for minute in sorted(comp):
+        if previous is not None and minute - previous <= 2:
+            recent.append(abs(comp[minute][0] - comp[previous][0]))
+        else:
+            recent.clear()
+        if len(recent) >= 3 and sum(recent) / len(recent) > limit:
+            rough.add(minute)
+        previous = minute
+    return rough
+
+
+def steady_frequency(rows, comp, line):
+    """(ts, frequency) for each row as chrony would have logged it had today's
+    compensation been in force throughout.
+
+    What chrony logs includes whatever compensation it applied at the time,
+    so switching compensation on, or changing it, steps the record by tenths
+    of a ppm although the crystal did nothing. Taking out what was applied
+    and putting in what would be applied now gives one consistent record.
+    Minutes when chrony was reading a jumpy temperature are left out.
+    """
+    if line is None:
+        return [(ts, freq) for ts, freq, _cpu in rows]
+    rough = rough_minutes(comp)
+    out = []
+    for ts, freq, _cpu in rows:
+        minute = int(ts // 60)
+        logged = comp.get(minute)
+        if freq is None or logged is None or minute in rough:
+            out.append((ts, None))
+        else:
+            out.append((ts, freq - logged[1] + line[1] + line[0] * logged[0]))
+    return out
 
 
 def stability_report(now=None):
@@ -1809,16 +1874,20 @@ def stability_report(now=None):
                                      ["stratum", "pps_offset_s", "frequency_ppm", "temperature_c"])
             if r[1] == 1]                                   # minutes on GPS only
     start = now - week * 60
-    phase = minute_grid([(ts, pps) for ts, _, pps, _, _ in rows], start, week)
-    freq = minute_grid([(ts, f) for ts, _, _, f, _ in rows], now - days3 * 60, days3)
+    phase, dropped = without_outliers(
+        minute_grid([(ts, pps) for ts, _, pps, _, _ in rows], start, week))
     recent = [(ts, f, t) for ts, _, _, f, t in rows if ts >= now - days3 * 60]
+    comp = read_tempcomp_log(since=now - days3 * 60)
+    line = current_compensation(comp, now // 60)
+    freq = minute_grid(steady_frequency(recent, comp, line), now - days3 * 60, days3)
     return {
         "minutes": sum(v is not None for v in phase),
+        "left_out": dropped,
         "adev": [[tau, float(f"{dev:.4g}"), terms]
                  for tau, dev, terms in allan_deviation(phase, 60)],
         "histogram": offset_histogram(phase[-1440:]),
         "holdover": holdover_forecast(freq),
-        "temperature": temperature_fit(recent, read_tempcomp_log(since=now - days3 * 60)),
+        "temperature": temperature_fit(recent, comp, line),
     }
 
 
