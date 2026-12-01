@@ -652,15 +652,8 @@ test('clients: request rate, busiest, and the lines to paste', () => {
   assert.match(lines[2].line, /manualpeerlist:"time.example.org"/);
 });
 
-test('sound and clock faces', () => {
+test('clock faces and small formats', () => {
   const { page } = loadPage();
-  const hour = 1_800_000_000 - (1_800_000_000 % 3600);
-  assert.strictEqual(page.soundAt('off', hour), null);
-  assert.strictEqual(page.soundAt('tick', hour + 17).seconds, 0.012);
-  assert.strictEqual(page.soundAt('pips', hour + 17), null);
-  // Five short pips, then the long one starting on the hour.
-  assert.deepStrictEqual([-6, -5, -4, -3, -2, -1, 0, 1].map(d => (page.soundAt('pips', hour + d) || {}).seconds || 0),
-    [0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.5, 0]);
   assert.deepStrictEqual({ ...page.handAngles(3, 0, 0, 0) }, { hour: 90, minute: 0, second: 0 });
   assert.deepStrictEqual({ ...page.handAngles(18, 30, 15, 500) }, { hour: 180 + 15.129166666666666, minute: 181.55, second: 93 });
   assert.deepStrictEqual([...page.binaryColumns('19:05:37')].map(c => [...c].map(Number).join('')),

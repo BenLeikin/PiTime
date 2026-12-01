@@ -2668,65 +2668,6 @@ function renderUseCard(d) {
 }
 
 // ============================================================================
-// Sound: a tick each second, or the six pips before the hour, timed by the
-// server's clock (not this device's) and played as exactly as the browser's
-// audio allows. Off until asked for: browsers only let a page make sound
-// after a click.
-// ============================================================================
-let audio = null;
-let soundMode = 'off';
-let soundScheduledTo = 0;     // the last second (epoch) a sound was arranged for
-
-// What to play at the start of a given second: nothing, a tick, a short pip
-// (the five seconds before the hour) or the long pip on the hour.
-function soundAt(mode, epochSecond) {
-  const inHour = ((epochSecond % 3600) + 3600) % 3600;
-  if (mode === 'tick') return { hz: 1000, seconds: 0.012, loud: 0.15 };
-  if (mode === 'pips' && inHour >= 3595) return { hz: 1000, seconds: 0.1, loud: 0.3 };
-  if (mode === 'pips' && inHour === 0) return { hz: 1000, seconds: 0.5, loud: 0.3 };
-  return null;
-}
-
-function scheduleSounds() {
-  if (!audio || soundMode === 'off') return;
-  const nowMs = serverNow().getTime();
-  for (let second = Math.max(soundScheduledTo + 1, Math.ceil(nowMs / 1000)); second * 1000 - nowMs < 1500; second++) {
-    soundScheduledTo = second;
-    const sound = soundAt(soundMode, second);
-    if (!sound) continue;
-    const at = audio.currentTime + (second * 1000 - nowMs) / 1000;
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.frequency.value = sound.hz;
-    gain.gain.setValueAtTime(0, at);
-    gain.gain.linearRampToValueAtTime(sound.loud, at + 0.002);
-    gain.gain.setValueAtTime(sound.loud, at + sound.seconds - 0.004);
-    gain.gain.linearRampToValueAtTime(0, at + sound.seconds);
-    osc.connect(gain).connect(audio.destination);
-    osc.start(at);
-    osc.stop(at + sound.seconds + 0.01);
-  }
-}
-setInterval(scheduleSounds, 250);
-
-document.querySelectorAll('#sound-switch button').forEach(button => {
-  button.addEventListener('click', () => {
-    const Audio = window.AudioContext || window.webkitAudioContext;
-    soundMode = Audio ? button.dataset.sound : 'off';
-    if (soundMode !== 'off') {
-      audio = audio || new Audio();
-      if (audio.state === 'suspended') audio.resume();
-      soundScheduledTo = 0;
-    }
-    document.querySelectorAll('#sound-switch button').forEach(b => {
-      const on = b.dataset.sound === soundMode;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-  });
-});
-
-// ============================================================================
 // Wall display faces (?display, or ?display=analogue, flip, binary).
 // ============================================================================
 const FACES = ['digital', 'analogue', 'flip', 'binary'];
@@ -2863,7 +2804,6 @@ const GLOSSARY = {
 
   // Time
   'Time scales': 'The same instant on different clocks. UTC is civil time. TAI is atomic time, never adjusted. GPS time was set equal to UTC in 1980 and has had no leap seconds since. Unix time counts seconds since 1970, the Modified Julian date days since 17 November 1858.',
-  'Sound': 'Tick: a click each second. Pips: five short tones and a long one, the long one starting on the hour. Both are timed by the server\'s clock, not this device\'s, and arrive as promptly as your device\'s audio allows (usually within a few hundredths of a second).',
   // Header meta
   'Status': '"Serving time" means chrony has a synchronised source and is serving time. "Not synced" means it has none. "No connection" means this page cannot reach the dashboard server, so everything shown is old.',
   'Theme': 'Light or dark colours. Auto follows your device\'s setting. Your choice is remembered in this browser.',
