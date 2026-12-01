@@ -2,6 +2,35 @@
 
 Notable changes to this project. Versions follow [semantic versioning](https://semver.org/): the major number changes when an upgrade needs action on an existing install.
 
+## [2.10.0] - 2026-12-01
+
+### Added
+
+- **Clock stability**, a new section worked out every ten minutes from the minute-by-minute history (`/api/stability`):
+  - **Allan deviation** of the clock against GPS, over the last week.
+  - **If GPS were lost now**: how far off the clock would be after 1 hour, 6 hours and a day, in the usual case and a bad one, from replaying the last three days of its frequency.
+  - **PPS offset spread**: a histogram of the last day's offsets, with the typical size and the 95% range.
+  - **Crystal against temperature**: the crystal's own frequency against temperature with the fitted line, and the slope chrony's compensation leaves, rated green, yellow or red.
+- **Sky forecast**: satellites expected in the fix over the next 24 hours. GPS satellites return to the same place 3 minutes 56 seconds earlier each day, so it is the last day moved on.
+- **Replay**: a slider and play button under the satellite picture scrub back through what has been recorded, up to a day (`/api/replay`). The server keeps a day of satellite positions and saves them when it stops, so a restart no longer empties the tails; nothing is written while it runs.
+- **Sun and day/night** on the World view, and the sun's place in the Sky and Horizon views for viewers on the server's own network.
+- **Antenna score**: how much of what passes overhead the antenna hears, out of 100, with the score a week ago.
+- **Time scales** card: UTC, TAI, GPS time and week, Unix time, Modified Julian date and day of year, with the leap-second count (from the system's leap-second table) and the next GPS week rollover.
+- **Wall display faces**: analogue, flip and binary beside digital (`?display=analogue`, or the buttons in the wall display).
+- **Sound**: an optional tick each second or the six pips before the hour, timed by the server's clock.
+- **`/badge.svg`**, a small status image ("time server | stratum 1 · ±21 µs"), and **`/metrics`**, the main numbers as Prometheus text. Neither carries addresses or position.
+- **Client insights**: requests per second, the share using NTS and the busiest clients.
+- **Use this server** card: lines to paste into chrony, systemd-timesyncd, Windows, macOS and routers, folded away until asked for. Viewers on the server's network see its IP address; the new `--ntp-name NAME` option shows a name to everyone, with NTS if a certificate is set up.
+
+### Changed
+
+- Large JSON answers are gzipped.
+
+### Notes
+
+- The stability figures leave out readings far outside the rest (chrony restarts, clock steps) and say how many. The holdover forecast rebuilds the frequency record as if today's temperature compensation had always applied, and leaves out hours when chrony read the raw sensor; "after a day" appears once there is more than a day of such history.
+- The replay starts from when this version first ran and grows to a full day.
+
 ## [2.9.0] - 2026-12-01
 
 ### Added
