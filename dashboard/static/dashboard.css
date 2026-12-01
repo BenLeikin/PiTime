@@ -427,11 +427,18 @@ header {
   color: var(--text); font-size: 0.8125rem; text-align: right; font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-.stat-val.accent { color: var(--accent); }
-.stat-val.amber  { color: var(--alert); }
 .stat-val.good   { color: var(--ok); }
 .stat-val.bad    { color: var(--bad); }
 .stat-val.warn   { color: var(--warn); }
+
+/* Health colours: green, yellow, red. Yellow and red carry a mark as well, so
+   the rating does not depend on telling the colours apart. */
+.stat-val.warn::before, .tile-val.warn::before,
+.stat-val.bad::before, .tile-val.bad::before {
+  display: inline-block; font-size: 0.6em; margin-right: 0.5em; vertical-align: 0.2em;
+}
+.stat-val.warn::before, .tile-val.warn::before { content: '\25B2'; }
+.stat-val.bad::before, .tile-val.bad::before { content: '\25A0'; }
 
 /* Status summary tiles */
 .summary-tiles {
@@ -447,7 +454,7 @@ header {
   color: var(--heading); line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tile-val.good { color: var(--ok); }
-.tile-val.accent { color: var(--accent); }
+.tile-val.warn { color: var(--warn); }
 .tile-val.bad { color: var(--bad); }
 .tile-sub { font-size: 0.75rem; color: var(--muted); margin-top: 0.25rem; line-height: 1.4; }
 @media (max-width: 600px) { .summary-tiles { grid-template-columns: 1fr 1fr; } }
@@ -582,7 +589,7 @@ tbody td { padding: 0.45rem 0.7rem; color: var(--text); }
 .offset-bar .margin { stroke: var(--muted); stroke-width: 2; stroke-linecap: round; opacity: 0.7; }
 .offset-bar .dot { stroke: none; }
 .offset-bar .dot.good { fill: var(--ok); }
-.offset-bar .dot.accent { fill: var(--accent); }
+.offset-bar .dot.warn { fill: var(--warn); }
 .offset-bar .dot.bad { fill: var(--bad); }
 .clients-summary { font-size: 0.8125rem; color: var(--text); margin: 0 0 0.5rem; }
 .empty { color: var(--muted); padding: 1rem; }

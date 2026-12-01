@@ -156,7 +156,7 @@ test('offsets are coloured by size and keep their own style', () => {
   elements['offset-under-test'] = undefined;
   page.document.getElementById('offset-under-test').classList.add('val');   // the hero style
   assert.strictEqual(cls(1.24e-7), 'val good');          // 124 ns
-  assert.strictEqual(cls(-5e-5), 'val accent');          // 50 us, sign ignored
+  assert.strictEqual(cls(-5e-5), 'val warn');            // 50 us, sign ignored
   assert.strictEqual(cls(0.002), 'val bad');             // 2 ms
   assert.strictEqual(elements['offset-under-test'].textContent, 'text');
 });
@@ -316,7 +316,7 @@ test('link, expiry and GPS-lost display', () => {
 
   page.setExpiry('exp', { expires: '2027-01-28', days: 63 }, 'none', 21);
   assert.strictEqual(elements.exp.textContent, '2027-01-28 (63 d)');
-  assert.strictEqual(elements.exp.className, 'stat-val ');
+  assert.strictEqual(elements.exp.className, 'stat-val good');
   page.setExpiry('exp', { expires: '2026-12-10', days: 14 }, 'none', 21);
   assert.strictEqual(elements.exp.className, 'stat-val warn');
   page.setExpiry('exp', { expires: '2026-11-01', days: -25 }, 'none', 21);
@@ -377,7 +377,9 @@ test('offset bars place offsets on a powers-of-ten scale', () => {
   assert.strictEqual(page.offsetPosition(1e-5), 75);        // 10 us: half way out
   assert.ok(page.offsetPosition(5) <= 100);                 // beyond the scale: clamped
   assert.match(page.offsetBar(1.2e-8, 1e-7), /dot good/);
-  assert.match(page.offsetBar(-0.002, 0.02), /dot bad/);
+  // 2 ms off with a 20 ms margin agrees; with a 300 us margin it does not.
+  assert.match(page.offsetBar(-0.002, 0.02), /dot good/);
+  assert.match(page.offsetBar(-0.002, 0.0003), /dot bad/);
   assert.strictEqual(page.offsetBar(null), '');
 });
 
@@ -414,4 +416,55 @@ test('theme: only light and dark are choices, anything else follows the device',
                       'text', 'muted', 'grid', 'surface']) {
     assert.ok(colours[name], name);
   }
+});
+
+test('health ratings: green, yellow, red only where there is a line to draw', () => {
+  const { page } = loadPage();
+  // Lower is better (HDOP: 2 and 5).
+  assert.deepStrictEqual([0.9, 2, 3.1, 5, 7].map(v => page.rate(v, 2, 5)),
+    ['good', 'good', 'warn', 'warn', 'bad']);
+  // Higher is better (signal: 35 and 25).
+  assert.deepStrictEqual([42, 35, 30, 25, 12].map(v => page.rate(v, 35, 25)),
+    ['good', 'good', 'warn', 'warn', 'bad']);
+  // Nothing to rate: no colour.
+  for (const v of [null, undefined, NaN, '3']) assert.strictEqual(page.rate(v, 2, 5), '');
+
+  assert.deepStrictEqual(['1', '2', '3', '0', '16', '\u2014'].map(page.rateStratum),
+    ['good', 'warn', 'warn', 'bad', 'bad', 'bad']);
+  assert.strictEqual(page.rateStratum(undefined), '');
+  assert.deepStrictEqual(['3D', '2D', 'No Fix', ''].map(page.rateFix), ['good', 'warn', 'bad', '']);
+  assert.deepStrictEqual([1e-7, -5e-5, 0.002, null].map(page.rateOffset), ['good', 'warn', 'bad', '']);
+
+  // Sources: the GPS pulse 100 ns off is good whatever its margin; an internet
+  // source 2 ms off is good if its own margin is 20 ms, not if it is 300 us.
+  assert.strictEqual(page.rateAgreement(-1e-7, 3.8e-8), 'good');
+  assert.strictEqual(page.rateAgreement(0.002, 0.02), 'good');
+  assert.strictEqual(page.rateAgreement(0.002, 0.001), 'warn');
+  assert.strictEqual(page.rateAgreement(0.002, 0.0003), 'bad');
+  assert.strictEqual(page.rateAgreement(undefined, 0.02), '');
+});
+
+test('render rates the statistics it shows', () => {
+  const { page, elements } = loadPage();
+  const cls = id => String(elements[id].classList);
+  page.render(snapshot());
+  assert.strictEqual(cls('h-stratum'), 'good');
+  assert.strictEqual(elements['h-stratum'].title, 'Good');
+  const worse = snapshot();
+  worse.tracking.stratum = '3';
+  worse.tracking.skew_ppm = 4;
+  worse.gps = Object.assign({}, worse.gps, { fix_mode: '2D', sats_used: 3, best_snr: 28, hdop: 6.2, pdop: 2 });
+  worse.system = Object.assign({}, worse.system, { temperature_c: 83, memory: '85.0% of 7821MB', loadavg: '0.10 0.20 0.30' });
+  page.render(worse);
+  assert.strictEqual(cls('h-stratum'), 'warn');
+  assert.strictEqual(elements['h-stratum'].title, 'Marginal');
+  assert.strictEqual(cls('h-skew'), 'bad');
+  assert.strictEqual(cls('g-fix'), 'warn');
+  assert.strictEqual(cls('g-sats'), 'bad');
+  assert.strictEqual(cls('g-snr'), 'warn');
+  assert.strictEqual(cls('g-hdop'), 'bad');
+  assert.strictEqual(cls('g-pdop'), 'good');
+  assert.strictEqual(cls('s-temp'), 'bad');
+  assert.strictEqual(cls('s-mem'), 'warn');
+  assert.strictEqual(cls('s-load'), 'good');
 });

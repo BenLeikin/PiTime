@@ -38,8 +38,59 @@ function setText(id, val) {
   if (el) el.textContent = (val === undefined || val === null || val === '') ? '\u2014' : val;
 }
 
+// ============================================================================
+// Health colours: green, yellow, red. A number is rated only where there is a
+// real line between fine and not fine; the rest stay plain, so the colours
+// keep their meaning. Yellow and red also get a mark (see the stylesheet), so
+// the rating does not depend on telling the colours apart.
+// ============================================================================
+// 'good' as far as `good`, 'warn' as far as `warn`, 'bad' beyond. Where more
+// is better, give the limits the other way round (good above warn).
+function rate(value, good, warn) {
+  if (typeof value !== 'number' || Number.isNaN(value)) return '';
+  if (good <= warn) return value <= good ? 'good' : value <= warn ? 'warn' : 'bad';
+  return value >= good ? 'good' : value >= warn ? 'warn' : 'bad';
+}
+
+// A time error: under 10 us is good, under 1 ms marginal, more is poor.
+function rateOffset(seconds) {
+  return typeof seconds === 'number' ? rate(Math.abs(seconds), 1e-5, 1e-3) : '';
+}
+
+// Stratum 1 is this server on GPS; 2 or 3 is internet time; anything else
+// (0, 16, unknown) is not a usable clock.
+function rateStratum(stratum) {
+  const n = Number(stratum);
+  if (!Number.isInteger(n)) return stratum == null || stratum === '' ? '' : 'bad';
+  return n === 1 ? 'good' : n === 2 || n === 3 ? 'warn' : 'bad';
+}
+
+function rateFix(mode) {
+  return mode === '3D' ? 'good' : mode === '2D' ? 'warn' : mode ? 'bad' : '';
+}
+
+// Whether a source agrees with this server's clock: within 10 us, or as close
+// as the source's own margin of error allows. Up to three margins away is
+// marginal; further is poor.
+function rateAgreement(offset, error) {
+  if (typeof offset !== 'number') return '';
+  const size = Math.abs(offset);
+  const margin = typeof error === 'number' ? Math.abs(error) : 0;
+  return size < 1e-5 || size <= margin ? 'good' : size <= 3 * margin ? 'warn' : 'bad';
+}
+
+const RATING_WORDS = { good: 'Good', warn: 'Marginal', bad: 'Poor' };
+// Colour an element by its rating, keeping its other classes.
+function setRating(id, level) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.remove('good', 'warn', 'bad');
+  if (level) el.classList.add(level);
+  el.title = RATING_WORDS[level] || '';
+}
+
 // Show an offset as chronyc words it, coloured by its size: under 10 us is
-// good, under 1 ms acceptable, anything more is bad. `seconds` is the number
+// good, under 1 ms marginal, anything more is poor. `seconds` is the number
 // the server sends alongside the text.
 function colorizeOffset(text, seconds, id) {
   const el = document.getElementById(id);
@@ -48,9 +99,9 @@ function colorizeOffset(text, seconds, id) {
   if (typeof seconds === 'number') {
     const size = Math.abs(seconds);
     // Keep the element's own classes (the hero number's style); only the
-    // good / accent / bad colour changes.
-    el.classList.remove('good', 'accent', 'bad');
-    el.classList.add(size < 1e-5 ? 'good' : size < 1e-3 ? 'accent' : 'bad');
+    // good / warn / bad colour changes.
+    el.classList.remove('good', 'warn', 'bad');
+    el.classList.add(size < 1e-5 ? 'good' : size < 1e-3 ? 'warn' : 'bad');
   }
 }
 
@@ -416,8 +467,8 @@ function showDeviceOffset() {
     const margin = Math.max(timeSync.uncertaintyMs || 0, DEVICE_CLOCK_FLOOR_MS);
     tile.textContent = o == null ? '\u2014' : Math.abs(o) <= margin ? 'right'
       : `${describeMs(o)} ${o > 0 ? 'slow' : 'fast'}`;
-    tile.classList.remove('good', 'accent', 'bad');
-    if (o != null) tile.classList.add(Math.abs(o) <= margin ? 'good' : Math.abs(o) < 1000 ? 'accent' : 'bad');
+    tile.classList.remove('good', 'warn', 'bad');
+    if (o != null) tile.classList.add(Math.abs(o) <= margin ? 'good' : Math.abs(o) < 1000 ? 'warn' : 'bad');
     setText('sum-device-sub', o == null ? 'compared with this server' : `\u00b1${describeMs(margin)}, compared with this server`);
   }
   const el = document.getElementById('lt-device');
@@ -643,6 +694,13 @@ function render(d) {
   setText('g-pdop', gps.pdop != null ? gps.pdop.toFixed(2) : '\u2014');
   setText('g-pos', positionText(gps, d.redacted));
   setText('g-alt', gps.alt != null ? gps.alt.toFixed(1) + ' m' : '\u2014');
+  // The server reports a problem below 4 satellites; 6 leaves some to spare.
+  // Signal: the same lines as the key under the bars (35 good, 25 marginal).
+  setRating('g-fix', rateFix(gps.fix_mode));
+  setRating('g-sats', rate(gps.sats_used || 0, 6, 4));
+  setRating('g-snr', gps.best_snr ? rate(gps.best_snr, 35, 25) : '');
+  setRating('g-hdop', rate(gps.hdop, 2, 5));
+  setRating('g-pdop', rate(gps.pdop, 3, 6));
 
   // Durations are worked out against the server's clock (s.epoch), so a wrong
   // clock on the viewer's machine does not change them.
@@ -661,14 +719,18 @@ function render(d) {
   colorizeOffset(secondsText(t.last_offset_s, t.last_offset), t.last_offset_s, 'h-sys-offset');
   setText('h-rms-offset', 'RMS ' + secondsText(t.rms_offset_s, t.rms_offset).replace(/^-/, ''));
   setText('h-stratum', t.stratum);
+  setRating('h-stratum', rateStratum(t.stratum));
   const bound = d.sync && typeof d.sync.error_bound_s === 'number' ? d.sync.error_bound_s : null;
   setText('sum-bound', bound != null ? '\u00b1' + formatSecondsAsHuman(bound) : '\u2014');
+  // On GPS the bound is microseconds; on internet time, milliseconds.
+  setRating('sum-bound', rate(bound, 1e-3, 0.1));
   // The header clock shows decimals down to this.
   clockSpreadS = clockSpread(sources, sourcestats);
   updateTabStatus(health.status, s.hostname);
   setText('h-leap', 'Leap ' + t.leap_status);
   setText('h-freq', t.freq_error);
   setText('h-skew', t.skew);
+  setRating('h-skew', rate(t.skew_ppm, 0.1, 1));
 
   setText('t-refid', t.reference_id);
   setText('t-reftime', t.ref_time);
@@ -687,6 +749,11 @@ function render(d) {
   setText('s-load', s.loadavg);
   setText('s-uptime', s.uptime);
   setText('s-isolated', s.isolated_cpus);
+  // A Pi slows itself down at 80 C. Load is rated against the number of cores.
+  const cores = (cpu_cores && cpu_cores.length) || 1;
+  setRating('s-temp', rate(s.temperature_c, 70, 80));
+  setRating('s-mem', rate(parseFloat(s.memory), 80, 90));
+  setRating('s-load', rate(parseFloat(s.loadavg), cores, 2 * cores));
   const ex = d.expiries || {};
   setExpiry('s-leap', ex.leap_table, d.next_leap || 'unknown', 30);
   setExpiry('s-cert', ex.nts_cert, 'no NTS certificate', 21);
@@ -726,12 +793,14 @@ function render(d) {
     setText('pps-min', formatSecondsAsHuman(min));
     setText('pps-max', formatSecondsAsHuman(max));
     setText('pps-range', formatSecondsAsHuman(max - min));
+    setRating('pps-range', rateOffset(max - min));
     setText('pps-count', pps_history.length);
   } else {
     drawSparkline([]);
     setText('pps-min', '\u2014');
     setText('pps-max', '\u2014');
     setText('pps-range', '\u2014');
+    setRating('pps-range', '');
     setText('pps-count', '0');
   }
   setText('pps-irq', pps_irq.total ? pps_irq.total.toLocaleString() : '\u2014');
@@ -812,7 +881,7 @@ function setExpiry(id, item, fallback, warnDays) {
   if (!item) { el.textContent = fallback; el.className = 'stat-val'; return; }
   const days = item.days;
   el.textContent = days < 0 ? `${item.expires} (expired)` : `${item.expires} (${days} d)`;
-  el.className = 'stat-val ' + (days < 0 ? 'bad' : days < warnDays ? 'warn' : '');
+  el.className = 'stat-val ' + (days < 0 ? 'bad' : days < warnDays ? 'warn' : 'good');
 }
 
 // While the clock is not disciplined by GPS, say since when, what it uses
@@ -1255,8 +1324,8 @@ function updateGpsTile(sum) {
   }
   const pct = sum.on_gps_pct;
   el.textContent = `${pct.toFixed(pct >= 99.95 || pct < 10 ? 1 : 2)}%`;
-  el.classList.remove('good', 'accent', 'bad');
-  el.classList.add(pct >= 99.9 ? 'good' : pct >= 99 ? 'accent' : 'bad');
+  el.classList.remove('good', 'warn', 'bad');
+  el.classList.add(rate(pct, 99.9, 99));
   setText('sum-outages', outagesText(sum, null));
 }
 
@@ -1474,8 +1543,7 @@ function offsetBar(offset, error) {
   const x = offsetPosition(offset);
   const lo = typeof error === 'number' ? offsetPosition(offset - error) : x;
   const hi = typeof error === 'number' ? offsetPosition(offset + error) : x;
-  const size = Math.abs(offset);
-  const cls = size < 1e-5 ? 'good' : size < 1e-3 ? 'accent' : 'bad';
+  const cls = rateAgreement(offset, error);
   return `<svg class="offset-bar" viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true">` +
     `<line class="zero" x1="50" x2="50" y1="0" y2="12"></line>` +
     `<line class="margin" x1="${Math.min(lo, hi).toFixed(1)}" x2="${Math.max(lo, hi).toFixed(1)}" y1="6" y2="6"></line>` +
@@ -1604,7 +1672,7 @@ const GLOSSARY = {
   'Theme': 'Light or dark colours. Auto follows your device\'s setting. Your choice is remembered in this browser.',
   // Status tiles
   'Server offset': 'The last correction chrony made to the server\'s clock against its reference (GPS while it is locked). RMS below it is the typical size of recent corrections. Under 10 µs is excellent.',
-  'Error bound': 'The most the server\'s clock could be off, by chrony\'s own accounting: the error built up since its reference (root dispersion) plus half the round trip to that reference (root delay). Microseconds on GPS; milliseconds on internet time.',
+  'Error bound': 'The most the server\'s clock could be off, by chrony\'s own accounting: the error built up since its reference (root dispersion) plus half the round trip to that reference (root delay). Microseconds on GPS; milliseconds on internet time. Green under 1 ms, yellow under 100 ms, red above.',
   'On GPS (24 h)': 'Share of the last 24 hours the server was disciplined by GPS (stratum 1), from the history recorded each minute, with the number of outages and the longest. Minutes when nothing was recorded count neither way.',
   'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
@@ -1614,30 +1682,30 @@ const GLOSSARY = {
   'Sky visibility (last weeks)': 'Where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 
   // Network and details
-  'Agreement': 'Where each source puts the time compared with this server\'s clock: the dot is its offset, the line its error margin. The scale is even in powers of ten (centre 0, halfway out 10 µs, edge 100 ms) so nanoseconds and milliseconds fit on one bar. Green under 10 µs, cyan under 1 ms, red above.',
-  'Skew': 'How uncertain chrony\'s estimate of the crystal\'s rate error is, in ppm. Small means chrony knows the rate well; it grows after a restart or when the reference changes.',
+  'Agreement': 'Where each source puts the time compared with this server\'s clock: the dot is its offset, the line its error margin. The scale is even in powers of ten (centre 0, halfway out 10 µs, edge 100 ms) so nanoseconds and milliseconds fit on one bar. Green: within 10 µs, or as close as the source\'s own margin allows. Yellow: up to three margins away. Red: further.',
+  'Skew': 'How uncertain chrony\'s estimate of the crystal\'s rate error is, in ppm. Small means chrony knows the rate well; it grows after a restart or when the reference changes. Green under 0.1 ppm, yellow under 1 ppm, red above.',
   'Data collected': 'When the server collected the data shown on this page (UTC). It refreshes every few seconds.',
 
 
   // GPS receiver
-  'Fix mode': '3D means latitude, longitude, and altitude are all being computed. 2D means altitude is unavailable. No Fix means the receiver cannot solve a position.',
-  'Satellites used / visible': 'Used: satellites actively being used in the time/position solution. Visible: total satellites the receiver can see in the sky.',
-  'Best SNR (dB-Hz)': 'Signal-to-noise ratio of the strongest satellite signal. Higher is better. Values above 40 dB-Hz indicate excellent reception.',
-  'HDOP': 'Horizontal Dilution of Precision. A geometric quality factor for the horizontal position fix. Lower is better: <1 is ideal, 1-2 is excellent, 2-5 is good, >5 is poor.',
-  'PDOP': 'Position Dilution of Precision. Combines horizontal and vertical geometry. Lower means the satellites are well-distributed for an accurate 3D fix.',
+  'Fix mode': '3D means latitude, longitude, and altitude are all being computed. 2D means altitude is unavailable. No Fix means the receiver cannot solve a position. Green for 3D, yellow for 2D, red for none.',
+  'Satellites used / visible': 'Used: satellites actively being used in the time/position solution. Visible: total satellites the receiver can see in the sky. Green with 6 or more used, yellow with 4 or 5, red below 4 (too few for a dependable fix).',
+  'Best SNR (dB-Hz)': 'Signal-to-noise ratio of the strongest satellite signal. Higher is better. Green from 35 dB-Hz, yellow from 25, red below.',
+  'HDOP': 'Horizontal Dilution of Precision. A geometric quality factor for the horizontal position fix. Lower is better. Green up to 2, yellow up to 5, red above.',
+  'PDOP': 'Position Dilution of Precision. Combines horizontal and vertical geometry. Lower means the satellites are well-distributed for an accurate 3D fix. Green up to 3, yellow up to 6, red above.',
   'Position': 'Where the antenna is, as the GPS works it out (latitude, longitude). Shown only to viewers on the local network, so the public page does not give away where the server is.',
   'Altitude': 'Height above mean sea level as the GPS reports it. Less accurate than the horizontal position because of the satellites\' geometry.',
   'Fix held for': 'How long the receiver has held a fix without a break, as tracked by this dashboard (checked every 10 seconds). A leading ">" means the fix was already there when the dashboard started, so the true figure is longer.',
 
   // Offset / Stratum / Frequency
-  'NTP stratum': 'Stratum number assigned to packets your server sends out. Lower means closer to the time source. 1 is the lowest a server can advertise.',
+  'NTP stratum': 'Stratum number assigned to packets your server sends out. Lower means closer to the time source. 1 is the lowest a server can advertise. Green at 1 (on GPS), yellow at 2 or 3 (on internet time), red otherwise.',
   'Crystal rate error': 'How fast or slow the Pi\'s own crystal runs, in parts per million, before correction. A few ppm is normal: chrony measures it against GPS and cancels it, so the served time is not affected.',
 
   // PPS card
   'PPS offset (recent samples)': 'A sparkline of recent Pulse-Per-Second samples from the GPS receiver. Tighter clustering means more stable hardware timing.',
   'Min': 'Smallest (most negative or zero) sample value in the recent PPS history.',
   'Max': 'Largest sample value in the recent PPS history.',
-  'Range': 'Difference between Min and Max. A small range indicates a stable PPS source.',
+  'Range': 'Difference between Min and Max. A small range indicates a stable PPS source. Green under 10 µs, yellow under 1 ms, red above.',
   'Sample count': 'Number of recent PPS samples included in this view.',
   'PPS interrupts': 'Total count of PPS hardware interrupts received since boot. The GPS sends pulses only while it has a fix.',
 
@@ -1666,9 +1734,9 @@ const GLOSSARY = {
   'Hardware': 'System-level metrics about the machine running chrony.',
   'Hostname': 'The machine name as reported by the kernel.',
   'IP address': 'Primary network interface IP address.',
-  'CPU temperature': 'Current CPU package temperature. Higher temperatures can affect oscillator stability.',
-  'Memory': 'RAM usage on the server.',
-  'Load average': 'System load over 1, 5, and 15 minute windows. Values below your core count are healthy.',
+  'CPU temperature': 'Current CPU package temperature. Higher temperatures can affect oscillator stability. Green under 70 °C, yellow under 80 °C, red from 80 °C, where a Pi slows itself down.',
+  'Memory': 'RAM usage on the server. Green under 80%, yellow under 90%, red above.',
+  'Load average': 'System load over 1, 5, and 15 minute windows. Green while the one-minute figure is below the number of cores, yellow up to twice that, red above.',
   'Uptime': 'How long the OS has been running since the last boot.',
   'Isolated cores': 'CPU cores reserved via isolcpus for time-critical tasks, kept off the general scheduler.',
   'Leap data expiry': 'Date by which the current leap-second table will need updating. Stale leap data can introduce errors.',
