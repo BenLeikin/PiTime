@@ -497,12 +497,20 @@ test('satellites: where each view puts them', () => {
   assert.strictEqual(page.skyPoint(hz, { el: 0, az: 0 }).y, hz.y0 + hz.ph);
   assert.strictEqual(page.skyPoint(hz, { el: 90, az: 0 }).y, hz.y0);
   assert.strictEqual(page.skyPoint(hz, { el: 10, az: 360 }).x, hz.x0);          // 360 is north again
-  // World: twice as wide as tall, longitude across, north up.
+  // World: a globe seen from above its centre, as large as fits.
   const world = page.skyFrame('world', 400, 360);
-  assert.strictEqual(world.pw, 2 * world.ph);
-  const over = page.skyPoint(world, sat);
-  assert.ok(Math.abs(over.x - (world.x0 + world.pw / 6)) < 1e-9);
-  assert.ok(Math.abs(over.y - (world.y0 + world.ph * 80 / 180)) < 1e-9);
+  assert.deepStrictEqual([world.cx, world.cy, world.r], [200, 180, 168]);
+  world.centre = [10, -120];
+  assert.deepStrictEqual({ ...page.skyPoint(world, sat) }, { x: 200, y: 180 });   // straight below: the middle
+  const northOf = page.skyPoint(world, { ground: [40, -120] });
+  assert.ok(Math.abs(northOf.x - 200) < 1e-9 && Math.abs(northOf.y - (180 - 168 * 0.5)) < 1e-9);   // 30 degrees north: half way up
+  assert.ok(page.skyPoint(world, { ground: [10, -60] }).x > 200);                 // east is to the right
+  assert.strictEqual(page.skyPoint(world, { ground: [-10, 60] }), null);          // the far side cannot be seen
+  // A place on the globe's face and the point it is drawn at go both ways.
+  const there = page.globePoint([34, -118], 51.5, -0.1);
+  const back = page.globePlace([34, -118], there.x, there.y);
+  assert.ok(there.front && Math.abs(back[0] - 51.5) < 1e-9 && Math.abs(back[1] - (-0.1)) < 1e-9);
+  assert.strictEqual(page.globePlace([34, -118], 0.8, 0.8), null);                // off the disc
   // Each view shows only what it can place.
   assert.strictEqual(page.skyPoint(world, { el: 30, az: 90 }), null);
   assert.strictEqual(page.skyPoint(sky, { ground: [10, -120] }), null);
@@ -519,10 +527,12 @@ test('satellites: trails break at gaps and where the line would jump across', ()
   // Out of sight for ten minutes: two lines, not one across the gap.
   const gap = [[0, 10, 100], [120, 11, 101], [900, 20, 110], [1020, 21, 111]];
   assert.deepStrictEqual([...page.trailRuns(gap, hz).map(r => r.length)], [2, 2]);
-  // The map breaks at the date line, and needs ground points.
+  // The globe has no edge to jump across at the date line; a trail ends
+  // where the satellite goes round the back, and it needs ground points.
   const world = page.skyFrame('world', 400, 360);
-  const dateline = [[0, 40, 0, 10, 170], [120, 40, 0, 10, 178], [240, 40, 0, 10, -175]];
-  assert.deepStrictEqual([...page.trailRuns(dateline, world).map(r => r.length)], [2]);
+  world.centre = [10, 175];
+  const dateline = [[0, 40, 0, 10, 170], [120, 40, 0, 10, 178], [240, 40, 0, 10, -175], [360, 40, 0, 10, -60]];
+  assert.deepStrictEqual([...page.trailRuns(dateline, world).map(r => r.length)], [3]);
   assert.deepStrictEqual([...page.trailRuns(north, world)], []);
 });
 
@@ -567,7 +577,7 @@ test('satellites: shapes, numbers and picking', () => {
     /^GPS 9\nused in the fix \u00b7 40 dB-Hz\n34\u00b0 up \u00b7 bearing 211\u00b0$/);
 });
 
-test('sun: overhead point, direction from the antenna, and the edge of night', () => {
+test('sun: overhead point and direction from the antenna', () => {
   const { page } = loadPage();
   // The March equinox of 2026 (20 March, 14:46 UTC): the sun is over the equator.
   const [lat, lon] = page.subsolarPoint(Date.UTC(2026, 2, 20, 14, 46));
@@ -582,10 +592,8 @@ test('sun: overhead point, direction from the antenna, and the edge of night', (
   assert.ok(Math.abs(east.el) < 1e-6 && Math.abs(east.az - 90) < 1e-6);
   const north = page.directionTo([40, -100], [60, -100]);
   assert.ok(Math.abs(north.el - 70) < 1e-6 && Math.abs(north.az) < 1e-6);
-  // Night's edge is a quarter of the way round from the sun: at the sun's own
-  // longitude it is 90 degrees of latitude away.
-  assert.ok(Math.abs(page.nightEdge([20, 0], 0) - (-70)) < 1e-6);
-  assert.ok(Math.abs(page.nightEdge([20, 0], 180) - 70) < 1e-6);
+  assert.deepStrictEqual([...page.hexRgb('#1f5fc4')], [31, 95, 196]);
+  assert.deepStrictEqual([...page.hexRgb('rgba(1,2,3,0.5)')], [128, 128, 128]);
 });
 
 test('sky forecast: yesterday moved on by a sidereal day', () => {

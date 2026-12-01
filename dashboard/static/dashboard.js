@@ -186,18 +186,40 @@ const CANVAS_FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 function skyFrame(view, w, h) {
   if (view === 'sky') return { view, cx: w / 2, cy: h / 2, r: Math.min(w, h) / 2 - 28 };
   if (view === 'horizon') return { view, x0: 34, y0: 14, pw: w - 34 - 14, ph: h - 14 - 26 };
-  // The map is twice as wide as tall, as large as fits, centred.
-  const pw = Math.max(0, Math.min(w - 16, (h - 16) * 2));
-  return { view, x0: (w - pw) / 2, y0: (h - pw / 2) / 2, pw, ph: pw / 2 };
+  // A globe as large as fits, seen from above `centre` (set by whoever draws).
+  return { view, cx: w / 2, cy: h / 2, r: Math.min(w, h) / 2 - 12, centre: [0, 0] };
+}
+
+// The globe is the Earth seen from far above `centre` ([lat, lon]): a place's
+// position on a disc of radius 1 (x east, y north), and whether it is on the
+// near side.
+function globePoint(centre, lat, lon) {
+  const rad = Math.PI / 180;
+  const [p0, p, dl] = [centre[0] * rad, lat * rad, (lon - centre[1]) * rad];
+  return { x: Math.cos(p) * Math.sin(dl),
+           y: Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(dl),
+           front: Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(dl) >= 0 };
+}
+
+// The other way: the place ([lat, lon]) at a point of that disc, or null off it.
+function globePlace(centre, x, y) {
+  const rad = Math.PI / 180;
+  const rho = Math.hypot(x, y);
+  if (rho > 1) return null;
+  const cosc = Math.sqrt(1 - rho * rho);
+  const p0 = centre[0] * rad;
+  const lat = Math.asin(Math.max(-1, Math.min(1, cosc * Math.sin(p0) + y * Math.cos(p0))));
+  const lon = centre[1] * rad + Math.atan2(x, Math.cos(p0) * cosc - y * Math.sin(p0));
+  return [lat / rad, (((lon / rad) % 360) + 540) % 360 - 180];
 }
 
 // A satellite's place in a frame, or null when that view cannot show it: the
 // sky needs its direction, the map the point on Earth it is over.
 function skyPoint(frame, sat) {
   if (frame.view === 'world') {
-    const g = sat.ground;
-    if (!g) return null;
-    return { x: frame.x0 + (g[1] + 180) / 360 * frame.pw, y: frame.y0 + (90 - g[0]) / 180 * frame.ph };
+    if (!sat.ground) return null;
+    const g = globePoint(frame.centre, sat.ground[0], sat.ground[1]);
+    return g.front ? { x: frame.cx + frame.r * g.x, y: frame.cy - frame.r * g.y } : null;
   }
   if (sat.el == null || sat.az == null) return null;
   const up = Math.max(0, Math.min(90, sat.el)) / 90;
@@ -212,7 +234,7 @@ function skyPoint(frame, sat) {
 
 // A trail as runs of points to join up. A run ends where the satellite was
 // out of sight for a while, and where the line would jump across the picture
-// (past north in the horizon view, past the date line on the map).
+// (past north in the horizon view), or it went round the back of the globe.
 const TRAIL_GAP_S = 300;
 function trailRuns(points, frame) {
   const runs = [];
@@ -223,7 +245,7 @@ function trailRuns(points, frame) {
     const xy = skyPoint(frame, { el: pt[1], az: pt[2], ground: pt.length >= 5 ? [pt[3], pt[4]] : null });
     if (!xy) { close(); prev = null; continue; }
     if (prev && (pt[0] - prev.t > TRAIL_GAP_S ||
-                 (frame.view !== 'sky' && Math.abs(xy.x - prev.x) > frame.pw / 2))) close();
+                 (frame.view === 'horizon' && Math.abs(xy.x - prev.x) > frame.pw / 2))) close();
     prev = { x: xy.x, y: xy.y, t: pt[0] };
     run.push(prev);
   }
@@ -393,59 +415,133 @@ function drawHorizonBackdrop(frame, colours) {
   ctx.setLineDash([]);
 }
 
-function drawWorldBackdrop(frame, colours, sun) {
-  const { x0, y0, pw, ph } = frame;
-  const px = lon => x0 + (lon + 180) / 360 * pw;
-  const py = lat => y0 + (90 - lat) / 180 * ph;
-  if (worldLand) {
-    ctx.fillStyle = colours.muted;
-    ctx.globalAlpha = 0.22;
-    ctx.beginPath();
-    for (const ring of worldLand) {
-      for (let i = 0; i < ring.length; i += 2) {
-        if (i) ctx.lineTo(px(ring[i]), py(ring[i + 1])); else ctx.moveTo(px(ring[i]), py(ring[i + 1]));
-      }
-      ctx.closePath();
+// Land as a grid of yes and no, a quarter of a degree a cell, made once from
+// the coastlines: the globe is painted by looking each of its points up in it.
+let landGrid = null;
+const LAND_W = 1440;
+const LAND_H = 720;
+function buildLandGrid() {
+  if (landGrid || !worldLand || worldLand.length === 0) return;
+  const flat = document.createElement('canvas');
+  flat.width = LAND_W;
+  flat.height = LAND_H;
+  const g = flat.getContext('2d');
+  g.fillStyle = '#fff';
+  g.beginPath();
+  for (const ring of worldLand) {
+    for (let i = 0; i < ring.length; i += 2) {
+      const x = (ring[i] + 180) / 360 * LAND_W;
+      const y = (90 - ring[i + 1]) / 180 * LAND_H;
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
     }
-    ctx.fill('evenodd');      // a ring inside another is a sea, not land
-    ctx.globalAlpha = 1;
+    g.closePath();
   }
-  ctx.strokeStyle = colours.grid;
-  ctx.lineWidth = 1;
-  ctx.setLineDash([2, 4]);
-  ctx.beginPath();
-  for (let lon = -120; lon <= 120; lon += 60) { ctx.moveTo(px(lon), y0); ctx.lineTo(px(lon), y0 + ph); }
-  for (const lat of [-60, -30, 30, 60]) { ctx.moveTo(x0, py(lat)); ctx.lineTo(x0 + pw, py(lat)); }
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.beginPath();
-  ctx.moveTo(x0, py(0)); ctx.lineTo(x0 + pw, py(0));      // the equator
-  ctx.stroke();
-  ctx.strokeRect(x0, y0, pw, ph);
+  g.fill('evenodd');        // a ring inside another is a sea, not land
+  const pixels = g.getImageData(0, 0, LAND_W, LAND_H).data;
+  landGrid = new Uint8Array(LAND_W * LAND_H);
+  for (let i = 0; i < landGrid.length; i++) landGrid[i] = pixels[i * 4 + 3] > 127 ? 1 : 0;
+}
 
-  // The night side: from the edge of night to the pole the sun is not over.
-  ctx.fillStyle = '#000';
-  ctx.globalAlpha = 0.25;
-  ctx.beginPath();
-  for (let lon = -180; lon <= 180; lon += 3) {
-    const y = py(nightEdge(sun, lon));
-    if (lon === -180) ctx.moveTo(px(lon), y); else ctx.lineTo(px(lon), y);
+// "#rrggbb" as [r, g, b]; mid grey for anything else.
+function hexRgb(colour) {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(colour).trim());
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [128, 128, 128];
+}
+
+// The globe's face: land, and the night side darkened. Painted point by
+// point into a small picture that is kept until the view, the theme or the
+// time (to ten minutes) changes.
+let globeFace = { key: '', picture: null };
+function globePicture(frame, colours, sun, when) {
+  const size = Math.max(2, Math.min(720, Math.round(frame.r * 2 * Math.min(window.devicePixelRatio || 1, 2))));
+  const key = [frame.centre.map(v => v.toFixed(1)), size, colours.muted, Math.floor(when / 600), !!landGrid].join('|');
+  if (globeFace.key === key) return globeFace.picture;
+  const picture = document.createElement('canvas');
+  picture.width = size;
+  picture.height = size;
+  const g = picture.getContext('2d');
+  const image = g.createImageData(size, size);
+  const land = hexRgb(colours.muted);
+  const rad = Math.PI / 180;
+  // The sun's direction as a point on the unit sphere, to tell day from night.
+  const sunX = Math.cos(sun[0] * rad) * Math.cos(sun[1] * rad);
+  const sunY = Math.cos(sun[0] * rad) * Math.sin(sun[1] * rad);
+  const sunZ = Math.sin(sun[0] * rad);
+  const NIGHT = 0.28;
+  const LAND = 0.3;
+  for (let py = 0; py < size; py++) {
+    const y = 1 - (py + 0.5) / size * 2;
+    for (let px = 0; px < size; px++) {
+      const x = (px + 0.5) / size * 2 - 1;
+      const place = globePlace(frame.centre, x, y);
+      if (!place) continue;
+      const lat = place[0] * rad;
+      const lon = place[1] * rad;
+      const night = Math.cos(lat) * Math.cos(lon) * sunX + Math.cos(lat) * Math.sin(lon) * sunY + Math.sin(lat) * sunZ < 0;
+      const column = Math.min(LAND_W - 1, Math.floor((place[1] + 180) / 360 * LAND_W));
+      const row = Math.min(LAND_H - 1, Math.floor((90 - place[0]) / 180 * LAND_H));
+      const a = landGrid && landGrid[row * LAND_W + column] ? LAND : 0;
+      // Black at NIGHT over the land colour at a.
+      const shade = night ? NIGHT : 0;
+      const alpha = shade + a * (1 - shade);
+      if (alpha === 0) continue;
+      const keep = a * (1 - shade) / alpha;
+      const i = (py * size + px) * 4;
+      image.data[i] = land[0] * keep;
+      image.data[i + 1] = land[1] * keep;
+      image.data[i + 2] = land[2] * keep;
+      image.data[i + 3] = alpha * 255;
+    }
   }
-  const darkPole = sun[0] >= 0 ? -90 : 90;
-  ctx.lineTo(px(180), py(darkPole));
-  ctx.lineTo(px(-180), py(darkPole));
-  ctx.closePath();
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  drawSun(ctx, px(sun[1]), py(sun[0]), colours);
+  g.putImageData(image, 0, 0);
+  globeFace = { key, picture };
+  return picture;
+}
 
+function drawWorldBackdrop(frame, colours, sun, when) {
+  const { cx, cy, r } = frame;
   ctx.fillStyle = colours.muted;
   ctx.font = `11px ${CANVAS_FONT}`;
   if (skyRedacted) {
-    ctx.fillText('Hidden for public viewers: the map would show where the antenna is.', x0 + pw / 2, y0 + ph / 2);
-  } else if (antenna) {
-    const x = px(antenna[1]);
-    const y = py(antenna[0]);
+    ctx.fillText('Hidden for public viewers:', cx, cy - 8);
+    ctx.fillText('the globe would show where the antenna is.', cx, cy + 8);
+    return;
+  }
+  buildLandGrid();
+  ctx.drawImage(globePicture(frame, colours, sun, when), cx - r, cy - r, 2 * r, 2 * r);
+
+  // Lines of latitude and longitude every 30 degrees, where they face us.
+  const at = (lat, lon) => {
+    const g = globePoint(frame.centre, lat, lon);
+    return g.front ? [cx + r * g.x, cy - r * g.y] : null;
+  };
+  const trace = (points) => {
+    let pen = false;
+    for (const xy of points) {
+      if (!xy) { pen = false; continue; }
+      if (pen) ctx.lineTo(xy[0], xy[1]); else ctx.moveTo(xy[0], xy[1]);
+      pen = true;
+    }
+  };
+  ctx.strokeStyle = colours.grid;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let lon = -180; lon < 180; lon += 30) {
+    trace(Array.from({ length: 61 }, (_, i) => at(-90 + i * 3, lon)));
+  }
+  for (let lat = -60; lat <= 60; lat += 30) {
+    trace(Array.from({ length: 121 }, (_, i) => at(lat, -180 + i * 3)));
+  }
+  ctx.stroke();
+  ctx.strokeStyle = colours.muted;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, 2 * Math.PI);
+  ctx.stroke();
+
+  const sunAt = at(sun[0], sun[1]);
+  if (sunAt) drawSun(ctx, sunAt[0], sunAt[1], colours);
+  if (antenna) {
+    const [x, y] = at(antenna[0], antenna[1]) || [cx, cy];
     ctx.strokeStyle = colours.accent;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -463,7 +559,7 @@ function drawSky() {
   ctx.clearRect(0, 0, w, h);
   lastMarks = [];
   const frame = skyFrame(skyView, w, h);
-  if (!(frame.view === 'sky' ? frame.r > 0 : frame.pw > 0 && frame.ph > 0)) return;
+  if (!(frame.view === 'horizon' ? frame.pw > 0 && frame.ph > 0 : frame.r > 0)) return;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.globalAlpha = 1;
@@ -473,7 +569,14 @@ function drawSky() {
   const sun = subsolarPoint(newest * 1000);
   if (frame.view === 'sky') drawSkyBackdrop(frame, colours);
   else if (frame.view === 'horizon') drawHorizonBackdrop(frame, colours);
-  else drawWorldBackdrop(frame, colours, sun);
+  else {
+    // The globe is seen from above the antenna or, failing that, from above
+    // the middle of the satellites' ground points.
+    const grounds = (replaying ? replaySats : satsAnimated).map(sat => sat.ground).filter(Boolean);
+    frame.centre = antenna || (grounds.length
+      ? [grounds.reduce((a, g) => a + g[0], 0) / grounds.length, grounds[0][1]] : [0, 0]);
+    drawWorldBackdrop(frame, colours, sun, newest);
+  }
   // The sun's place in the sky needs the antenna's position.
   if (frame.view !== 'world' && antenna) {
     const where = directionTo(antenna, sun);
@@ -670,7 +773,7 @@ function setSkyView(view) {
     worldLand = [];
     fetch('/static/world.json')
       .then(res => (res.ok ? res.json() : { land: [] }))
-      .then(data => { worldLand = data.land || []; skyDirty = true; })
+      .then(data => { worldLand = data.land || []; landGrid = null; skyDirty = true; })
       .catch(e => console.error(e));
   }
   skyDirty = true;
@@ -2482,7 +2585,7 @@ document.getElementById('replay-play').addEventListener('click', async () => {
 
 // ============================================================================
 // The sun: where it is overhead, from the time alone, for the day and night
-// sides of the map and the sun's place in the sky. Good to a fraction of a
+// sides of the globe and the sun's place in the sky. Good to a fraction of a
 // degree, which is plenty for a picture.
 // ============================================================================
 function subsolarPoint(ms) {
@@ -2507,13 +2610,6 @@ function directionTo(from, over) {
   const bearing = Math.atan2(Math.sin(dLon) * Math.cos(lat2),
     Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon));
   return { el: 90 - Math.acos(Math.max(-1, Math.min(1, cosAway))) / rad, az: (bearing / rad + 360) % 360 };
-}
-
-// The latitude of the edge of night at each longitude, for a sun overhead at `sun`.
-function nightEdge(sun, lon) {
-  const rad = Math.PI / 180;
-  const declination = Math.abs(sun[0]) < 0.1 ? (sun[0] < 0 ? -0.1 : 0.1) : sun[0];
-  return Math.atan(-Math.cos((lon - sun[1]) * rad) / Math.tan(declination * rad)) / rad;
 }
 
 function drawSun(g, x, y, colours) {
@@ -2814,7 +2910,7 @@ const GLOSSARY = {
   'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
   // GPS
-  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: the point on Earth each satellite is over, with the antenna marked. Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
+  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: a globe seen from above the antenna, with the point each satellite is over and the day and night sides. Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
   'Signal strength': 'Signal strength of each satellite in dB-Hz, labelled with its number. Above about 35 is good, around 25 is marginal, below 20 is usually too weak to use. Green bars are satellites in the fix.',
   'Sky visibility (last weeks)': 'The colours behind the Sky and Horizon views: where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 

@@ -465,7 +465,9 @@ header {
 /* =====================================================================
    GPS: sky view, signal bars and the sky visibility map
    ===================================================================== */
-.skyview-card { overflow: hidden; }
+/* The card is as tall as the cards stacked beside it; the picture takes up
+   whatever height is left over, so the sky is drawn as large as it can be. */
+.skyview-card { overflow: hidden; display: flex; flex-direction: column; }
 .skyview-header {
   display: flex; justify-content: space-between; align-items: center; gap: 0.5rem 1rem;
   padding: 0.75rem 1.1rem 0.6rem;
@@ -488,7 +490,7 @@ header {
 #replay-label { min-width: 3.5em; text-align: right; white-space: nowrap; }
 
 /* The picture and the readout for the satellite pointed at. */
-.sky-box { position: relative; }
+.sky-box { position: relative; flex: 1 1 auto; min-height: 360px; }
 .sky-legend {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem;
   font-size: 0.75rem; color: var(--muted); padding: 0.35rem 1.1rem 0;
@@ -501,9 +503,12 @@ header {
 .sky-mark.unused { fill: var(--muted); }
 .sky-mark.shape { fill: none; stroke: var(--text); stroke-width: 1.4; }
 
+/* Out of the flow, so the picture's own size never decides the card's. */
 #skyview-canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  height: 360px;
+  height: 100%;
   display: block;
 }
 
@@ -737,7 +742,7 @@ footer {
 @media (max-width: 600px) {
   .fun-fact { flex-direction: column; gap: 0.25rem; padding: 0.6rem 0.9rem; }
   .skyview-header { padding: 0.6rem 0.9rem 0.5rem; }
-  #skyview-canvas { height: 300px; }
+  .sky-box { min-height: 300px; }
 }
 
 /* People who ask their system for less motion get a still page. */
