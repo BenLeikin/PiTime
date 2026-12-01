@@ -613,6 +613,10 @@ test('replay: where satellites were, and their tails then', () => {
   assert.strictEqual(page.replaySatsAt(sats, 150)[0].ground, undefined);
   assert.deepStrictEqual(page.replayTail(sats[0].points, 1100).map(p => [...p]), [[1000, 40, 180, -3.2, -122.2]]);
   assert.strictEqual(page.replayTail(sats[0].points, 1240 + 7300).length, 0);
+  // The slider covers what is recorded: from the oldest point, a day back at most.
+  assert.deepStrictEqual({ ...page.replaySpan(sats, 2000) }, { start: 100, end: 2000 });
+  assert.deepStrictEqual({ ...page.replaySpan(sats, 100 + 3 * 86400) }, { start: 100 + 2 * 86400, end: 100 + 3 * 86400 });
+  assert.deepStrictEqual({ ...page.replaySpan([], 2000) }, { start: 2000, end: 2000 });
 });
 
 test('time scales, GPS week rollover and the antenna score line', () => {

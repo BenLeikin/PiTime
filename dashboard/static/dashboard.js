@@ -2392,6 +2392,17 @@ function replaySatsAt(satellites, t, reach = 300) {
   return out;
 }
 
+// What there is to replay: from the oldest recorded point, a day back at
+// most, to now. The record starts when the dashboard first ran this version
+// (or after a power cut), so at first it is short.
+function replaySpan(satellites, now) {
+  let oldest = now;
+  for (const s of satellites || []) {
+    if (s.points.length && s.points[0][0] < oldest) oldest = s.points[0][0];
+  }
+  return { start: Math.max(oldest, now - 86400), end: now };
+}
+
 // A satellite's tail as it was at time t: the two hours before.
 function replayTail(points, t) {
   return points.filter(pt => pt[0] <= t && pt[0] >= t - 7200)
@@ -2400,13 +2411,17 @@ function replayTail(points, t) {
 
 function showReplay(position) {
   const slider = document.getElementById('replay-slider');
-  const live = position >= REPLAY_STEPS;
   const now = serverNow().getTime() / 1000;
-  replayTime = live || !replay ? null : now - (REPLAY_STEPS - position) / REPLAY_STEPS * 86400;
-  if (slider) slider.value = position;
+  const span = replaySpan(replay, now);
+  const recorded = span.end - span.start;
+  // The slider covers what is recorded, its right-hand end being now.
+  const live = position >= REPLAY_STEPS || !replay || recorded < 240;
+  replayTime = live ? null : span.start + position / REPLAY_STEPS * recorded;
+  if (slider) slider.value = live ? REPLAY_STEPS : position;
   document.getElementById('replay-live').hidden = replayTime == null;
   if (replayTime == null) {
-    setText('replay-label', 'now');
+    setText('replay-label', replay && recorded < 240 ? 'now (nothing recorded to replay yet)'
+      : replay ? `now \u00b7 ${formatDuration(recorded)} recorded` : 'now');
     if (lastStatus && lastStatus.gps && lastStatus.gps.satellites) {
       renderSatBars(lastStatus.gps.satellites);
       renderSkyLegend(lastStatus.gps.satellites);
@@ -2452,6 +2467,11 @@ document.getElementById('replay-play').addEventListener('click', async () => {
   replay = null;                       // play from fresh data each time
   if (!(await loadReplay())) return;
   let position = replayTime == null ? 0 : Number(document.getElementById('replay-slider').value);
+  const now = serverNow().getTime() / 1000;
+  if (now - replaySpan(replay, now).start < 240) {
+    showReplay(REPLAY_STEPS);          // nothing to play yet: the label says so
+    return;
+  }
   setText('replay-play', '■');
   replayTimer = setInterval(() => {
     position += 1;
@@ -2854,7 +2874,7 @@ const GLOSSARY = {
   'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
   // GPS
-  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: the point on Earth each satellite is over, with the antenna marked. Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out.',
+  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: the point on Earth each satellite is over, with the antenna marked. Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
   'Signal strength': 'Signal strength of each satellite in dB-Hz, labelled with its number. Above about 35 is good, around 25 is marginal, below 20 is usually too weak to use. Green bars are satellites in the fix.',
   'Sky visibility (last weeks)': 'The colours behind the Sky and Horizon views: where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 
