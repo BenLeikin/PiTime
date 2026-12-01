@@ -1206,7 +1206,7 @@ function outagesText(sum, range) {
 function renderAgeing(a) {
   const daily = (a && a.daily) || [];
   drawHistoryChart('hist-ageing', [
-    { values: daily.map(d => d[1]), color: palette().magenta, label: `at ${a ? a.reference_c : 40} °C`,
+    { values: daily.map(d => d[1]), color: palette().series1, label: `at ${a ? a.reference_c : 40} °C`,
       format: v => v.toFixed(3) + ' ppm', minSpan: 0.05 },
   ], daily.map(d => d[0]));
   const legend = document.getElementById('hist-ageing-legend');

@@ -468,3 +468,14 @@ test('render rates the statistics it shows', () => {
   assert.strictEqual(cls('s-mem'), 'warn');
   assert.strictEqual(cls('s-load'), 'good');
 });
+
+test('every colour the script asks for is one the palette has', () => {
+  // A drawing given a colour name the palette lacks is drawn with no colour:
+  // the line is simply not there.
+  const { page } = loadPage();
+  const source = fs.readFileSync(SOURCE, 'utf8');
+  const have = Object.keys(page.palette());
+  const asked = new Set([...source.matchAll(/\b(?:colours|palette\(\))\.([A-Za-z0-9_]+)/g)].map(m => m[1]));
+  assert.ok(asked.size > 5);
+  assert.deepStrictEqual([...asked].filter(name => !have.includes(name)), []);
+});
