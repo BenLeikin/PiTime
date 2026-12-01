@@ -2,6 +2,22 @@
 
 Notable changes to this project. Versions follow [semantic versioning](https://semver.org/): the major number changes when an upgrade needs action on an existing install.
 
+## [2.8.0] - 2026-12-01
+
+### Added
+
+- **Health colours: green, yellow and red on the statistics that have a threshold.** Rated: server offset, error bound, NTP stratum, time on GPS, fix mode, satellites used, best SNR, HDOP, PDOP, PPS range, skew, CPU temperature, memory, load average, and the leap data and NTS certificate expiry dates. Numbers with no line between fine and not fine (position, altitude, packet counts) stay plain. Each label's "?" explanation gives its limits.
+- Yellow and red values carry a small triangle or square, and a rated value says "Good", "Marginal" or "Poor" on hover, so the rating does not depend on telling the colours apart.
+
+### Changed
+
+- Yellow is the middle state on the status tiles (it was blue), so the three colours mean the same everywhere.
+- The agreement dots in the time sources table are rated against each source's own margin of error: green within 10 µs or within the margin, yellow up to three margins away, red beyond. They used to turn red for any source more than 1 ms off, which is normal for internet servers.
+
+### Fixed
+
+- **The crystal ageing chart was blank in 2.7.0.** It asked for a colour the new theme no longer has, so its line was drawn with none. A test now checks every colour name the page's script uses.
+
 ## [2.7.0] - 2026-12-01
 
 ### Changed
