@@ -53,6 +53,7 @@ function loadPage() {
       getElementById: (id) => (elements[id] = elements[id] || standIn()),
       createElement: () => standIn(),
       createElementNS: () => standIn(),
+      createTextNode: () => standIn(),
       querySelectorAll: () => [],
       addEventListener: () => {},
     },
@@ -478,4 +479,90 @@ test('every colour the script asks for is one the palette has', () => {
   const asked = new Set([...source.matchAll(/\b(?:colours|palette\(\))\.([A-Za-z0-9_]+)/g)].map(m => m[1]));
   assert.ok(asked.size > 5);
   assert.deepStrictEqual([...asked].filter(name => !have.includes(name)), []);
+});
+
+test('satellites: where each view puts them', () => {
+  const { page } = loadPage();
+  const sat = { el: 30, az: 90, ground: [10, -120] };
+  // Sky: straight up is the centre, the horizon the edge, evenly spaced.
+  const sky = page.skyFrame('sky', 400, 360);
+  assert.deepStrictEqual({ ...page.skyPoint(sky, { el: 90, az: 0 }) }, { x: 200, y: 180 });
+  const east = page.skyPoint(sky, sat);
+  assert.ok(Math.abs(east.x - (200 + sky.r * 2 / 3)) < 1e-9 && Math.abs(east.y - 180) < 1e-9);
+  assert.ok(Math.abs(page.skyPoint(sky, { el: 0, az: 180 }).y - (180 + sky.r)) < 1e-9);
+  // Horizon: north at both edges, south in the middle, the ground at the bottom.
+  const hz = page.skyFrame('horizon', 400, 360);
+  assert.strictEqual(page.skyPoint(hz, { el: 0, az: 0 }).x, hz.x0);
+  assert.strictEqual(page.skyPoint(hz, { el: 0, az: 180 }).x, hz.x0 + hz.pw / 2);
+  assert.strictEqual(page.skyPoint(hz, { el: 0, az: 0 }).y, hz.y0 + hz.ph);
+  assert.strictEqual(page.skyPoint(hz, { el: 90, az: 0 }).y, hz.y0);
+  assert.strictEqual(page.skyPoint(hz, { el: 10, az: 360 }).x, hz.x0);          // 360 is north again
+  // World: twice as wide as tall, longitude across, north up.
+  const world = page.skyFrame('world', 400, 360);
+  assert.strictEqual(world.pw, 2 * world.ph);
+  const over = page.skyPoint(world, sat);
+  assert.ok(Math.abs(over.x - (world.x0 + world.pw / 6)) < 1e-9);
+  assert.ok(Math.abs(over.y - (world.y0 + world.ph * 80 / 180)) < 1e-9);
+  // Each view shows only what it can place.
+  assert.strictEqual(page.skyPoint(world, { el: 30, az: 90 }), null);
+  assert.strictEqual(page.skyPoint(sky, { ground: [10, -120] }), null);
+});
+
+test('satellites: trails break at gaps and where the line would jump across', () => {
+  const { page } = loadPage();
+  const hz = page.skyFrame('horizon', 400, 360);
+  // Passing north: bearing 350 then 10 would draw a line across the whole strip.
+  const north = [[0, 40, 340], [120, 40, 350], [240, 40, 10], [360, 40, 20]];
+  assert.deepStrictEqual([...page.trailRuns(north, hz).map(r => r.length)], [2, 2]);
+  // In the dome view the same pass is one unbroken line.
+  assert.deepStrictEqual([...page.trailRuns(north, page.skyFrame('sky', 400, 360)).map(r => r.length)], [4]);
+  // Out of sight for ten minutes: two lines, not one across the gap.
+  const gap = [[0, 10, 100], [120, 11, 101], [900, 20, 110], [1020, 21, 111]];
+  assert.deepStrictEqual([...page.trailRuns(gap, hz).map(r => r.length)], [2, 2]);
+  // The map breaks at the date line, and needs ground points.
+  const world = page.skyFrame('world', 400, 360);
+  const dateline = [[0, 40, 0, 10, 170], [120, 40, 0, 10, 178], [240, 40, 0, 10, -175]];
+  assert.deepStrictEqual([...page.trailRuns(dateline, world).map(r => r.length)], [2]);
+  assert.deepStrictEqual([...page.trailRuns(north, world)], []);
+});
+
+test('satellites: shapes, numbers and picking', () => {
+  const { page } = loadPage();
+  // GPS and unknown systems are circles; the others have corners.
+  assert.strictEqual(page.shapeCorners('GPS', 0, 0, 5), null);
+  assert.strictEqual(page.shapeCorners('other', 0, 0, 5), null);
+  assert.strictEqual(page.shapeCorners('Galileo', 0, 0, 5).length, 3);
+  assert.strictEqual(page.shapeCorners('GLONASS', 0, 0, 5).length, 4);
+  assert.strictEqual(page.shapeCorners('QZSS', 0, 0, 5).length, 6);
+  const up = page.shapeCorners('Galileo', 10, 10, 5)[0];
+  const down = page.shapeCorners('SBAS', 10, 10, 5)[0];
+  assert.ok(up[1] < 10 && down[1] > 10);                 // one points up, one down
+
+  // Two marks side by side: the first takes the spot below, and no number is
+  // drawn over a mark or another number.
+  const marks = [{ id: 'a', x: 100, y: 100, r: 5, text: '12' }, { id: 'b', x: 104, y: 112, r: 5, text: '7' },
+                 { id: 'c', x: 300, y: 100, r: 5, text: '31' }];
+  const placed = page.placeLabels(marks);
+  assert.deepStrictEqual({ ...placed.c }, { x: 300, y: 113.5 });        // room below: goes there
+  assert.ok(placed.a && placed.a.y < 100);                              // b is below it: goes above
+  assert.ok(placed.b);
+  const crowd = Array.from({ length: 30 }, (_, i) => ({ id: String(i), x: 100 + (i % 6) * 4, y: 100 + Math.floor(i / 6) * 4, r: 5, text: '88' }));
+  assert.ok(Object.keys(page.placeLabels(crowd)).length < 30);          // no room for all: some go without
+
+  assert.strictEqual(page.nearestMark(marks, 103, 103), 'a');
+  assert.strictEqual(page.nearestMark(marks, 200, 200), null);
+
+  // The legend counts each system, GPS first, augmentation satellites last.
+  const items = page.skyLegendItems([
+    { gnss: 'SBAS', used: false }, { gnss: 'GPS', used: true }, { gnss: 'GPS', used: false },
+    { gnss: 'Galileo', used: true }, { gnss: 'other', used: false }]);
+  assert.deepStrictEqual([...items].map(i => `${i.name} ${i.used}/${i.seen}`),
+    ['GPS 1/2', 'Galileo 1/1', 'SBAS 0/1', 'Other 0/1']);
+
+  // Bars are grouped by system and carry the number the picture is linked by.
+  const html = page.satBarsHtml([{ prn: 301, gnss: 'Galileo', ss: 30 }, { prn: 46, gnss: 'SBAS', ss: 0 }, { prn: 9, gnss: 'GPS', ss: 40, used: true }]);
+  assert.deepStrictEqual([...html.matchAll(/data-prn="(\d+)"/g)].map(m => m[1]), ['9', '301', '46']);
+  assert.match(html, /title="Satellite 9 \(GPS\): 40 dB-Hz, used in the fix"/);
+  assert.match(page.satDescription({ prn: 9, gnss: 'GPS', ss: 40.2, used: true, el: 33.6, az: 211.2 }),
+    /^GPS 9\nused in the fix \u00b7 40 dB-Hz\n34\u00b0 up \u00b7 bearing 211\u00b0$/);
 });

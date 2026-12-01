@@ -131,10 +131,30 @@ function formatSecondsAsHuman(s) {
   return s.toFixed(3) + ' s';
 }
 
+// ============================================================================
+// Satellites now: one canvas, three ways of looking.
+//   sky      the dome overhead: straight up in the centre, the horizon round
+//            the edge
+//   horizon  the same sky unrolled: compass direction across, height up
+//   world    the point on Earth each satellite is over
+// Behind the sky and horizon views lies the reception map built up over weeks
+// (see skyCellClass), so a satellite can be seen heading for a blocked patch.
+// Each satellite has a fading trail of its last two hours and a shape for its
+// system, and is linked to its signal bar: point at either to pick it out.
+// ============================================================================
 const canvas = document.getElementById('skyview-canvas');
 const ctx = canvas.getContext('2d');
+const SKY_VIEWS = ['sky', 'horizon', 'world'];
 let satsCurrent = [];
 let satsAnimated = [];
+let skyView = 'sky';
+let skyDirty = true;         // something changed: draw on the next frame
+let hoverPrn = null;         // the satellite pointed at, on the canvas or a bar
+let lastTrails = {};         // prn -> [[time, el, az, lat?, lon?], ...]
+let lastMarks = [];          // where the last drawing put each satellite
+let worldLand = null;        // coastlines for the world view, fetched when first shown
+let skyRedacted = false;     // public viewer: no ground positions
+let antenna = null;          // [lat, lon] when this viewer may know it
 
 // Setting canvas.width reallocates and clears the canvas, so do it only when
 // the size really changes, and keep the size for drawSky() to reuse.
@@ -152,6 +172,7 @@ function resizeCanvas() {
     canvas.height = pxH;
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  skyDirty = true;
 }
 window.addEventListener('resize', resizeCanvas);
 if (typeof ResizeObserver === 'function') {
@@ -161,39 +182,160 @@ if (typeof ResizeObserver === 'function') {
 // Text drawn on a canvas: the same system fonts as the rest of the page.
 const CANVAS_FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
-function projectSat(el, az, w, h) {
-  const cx = w / 2;
-  const cy = h / 2;
-  const r = Math.min(w, h) / 2 - 28;
-  const elRad = (el || 0) * Math.PI / 180;
-  const azRad = (az || 0) * Math.PI / 180;
-  const dist = r * (1 - Math.sin(elRad));
-  const x = cx + dist * Math.sin(azRad);
-  const y = cy - dist * Math.cos(azRad);
-  return { x, y };
+// Where the plot sits on a canvas of w by h, for each view.
+function skyFrame(view, w, h) {
+  if (view === 'sky') return { view, cx: w / 2, cy: h / 2, r: Math.min(w, h) / 2 - 28 };
+  if (view === 'horizon') return { view, x0: 34, y0: 14, pw: w - 34 - 14, ph: h - 14 - 26 };
+  // The map is twice as wide as tall, as large as fits, centred.
+  const pw = Math.max(0, Math.min(w - 16, (h - 16) * 2));
+  return { view, x0: (w - pw) / 2, y0: (h - pw / 2) / 2, pw, ph: pw / 2 };
 }
 
-function drawSky() {
-  const colours = palette();
-  const w = canvasW;
-  const h = canvasH;
-  ctx.clearRect(0, 0, w, h);
+// A satellite's place in a frame, or null when that view cannot show it: the
+// sky needs its direction, the map the point on Earth it is over.
+function skyPoint(frame, sat) {
+  if (frame.view === 'world') {
+    const g = sat.ground;
+    if (!g) return null;
+    return { x: frame.x0 + (g[1] + 180) / 360 * frame.pw, y: frame.y0 + (90 - g[0]) / 180 * frame.ph };
+  }
+  if (sat.el == null || sat.az == null) return null;
+  const up = Math.max(0, Math.min(90, sat.el)) / 90;
+  const az = ((sat.az % 360) + 360) % 360;
+  if (frame.view === 'horizon') {
+    return { x: frame.x0 + az / 360 * frame.pw, y: frame.y0 + (1 - up) * frame.ph };
+  }
+  const dist = frame.r * (1 - up);
+  const a = az * Math.PI / 180;
+  return { x: frame.cx + dist * Math.sin(a), y: frame.cy - dist * Math.cos(a) };
+}
 
-  const cx = w / 2;
-  const cy = h / 2;
-  const r = Math.min(w, h) / 2 - 28;
+// A trail as runs of points to join up. A run ends where the satellite was
+// out of sight for a while, and where the line would jump across the picture
+// (past north in the horizon view, past the date line on the map).
+const TRAIL_GAP_S = 300;
+function trailRuns(points, frame) {
+  const runs = [];
+  let run = [];
+  let prev = null;
+  const close = () => { if (run.length > 1) runs.push(run); run = []; };
+  for (const pt of points) {
+    const xy = skyPoint(frame, { el: pt[1], az: pt[2], ground: pt.length >= 5 ? [pt[3], pt[4]] : null });
+    if (!xy) { close(); prev = null; continue; }
+    if (prev && (pt[0] - prev.t > TRAIL_GAP_S ||
+                 (frame.view !== 'sky' && Math.abs(xy.x - prev.x) > frame.pw / 2))) close();
+    prev = { x: xy.x, y: xy.y, t: pt[0] };
+    run.push(prev);
+  }
+  close();
+  return runs;
+}
 
-  if (r <= 0) return;
+// One shape per satellite system, so they can be told apart without colour:
+// corners on a circle, counted from straight up. GPS (and anything unknown)
+// is a plain circle.
+const GNSS_SHAPES = {
+  GLONASS: { corners: 4, turn: 45 },    // square
+  Galileo: { corners: 3, turn: 0 },     // triangle
+  BeiDou: { corners: 4, turn: 0 },      // diamond
+  QZSS: { corners: 6, turn: 0 },        // hexagon
+  SBAS: { corners: 3, turn: 180 },      // triangle, point down
+  NavIC: { corners: 5, turn: 0 },       // pentagon
+};
+const GNSS_ORDER = ['GPS', 'Galileo', 'GLONASS', 'BeiDou', 'QZSS', 'NavIC', 'SBAS'];
+function gnssRank(name) {
+  const i = GNSS_ORDER.indexOf(name);
+  return i < 0 ? GNSS_ORDER.length : i;
+}
 
+// The corners of a system's shape around (x, y), or null for a circle. Shapes
+// with few corners are drawn a little larger so all look the same size.
+function shapeCorners(gnss, x, y, r) {
+  const shape = GNSS_SHAPES[gnss];
+  if (!shape) return null;
+  const grow = shape.corners === 3 ? 1.4 : shape.corners === 4 ? 1.2 : 1.1;
+  return Array.from({ length: shape.corners }, (_, i) => {
+    const a = (shape.turn + i * 360 / shape.corners) * Math.PI / 180;
+    return [x + r * grow * Math.sin(a), y - r * grow * Math.cos(a)];
+  });
+}
+
+function traceShape(g, gnss, x, y, r) {
+  const corners = shapeCorners(gnss, x, y, r);
+  g.beginPath();
+  if (!corners) { g.arc(x, y, r, 0, 2 * Math.PI); return; }
+  corners.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py)));
+  g.closePath();
+}
+
+// Choose where each satellite's number goes: under its mark if there is
+// room, else above, right or left of it, else nowhere. `marks` are
+// {id, x, y, r, text}, most important first; returns {id: {x, y}}.
+function placeLabels(marks, charW = 6, lineH = 11) {
+  const taken = marks.map(m => ({ x0: m.x - m.r - 1, x1: m.x + m.r + 1, y0: m.y - m.r - 1, y1: m.y + m.r + 1 }));
+  const placed = {};
+  for (const m of marks) {
+    const w = String(m.text).length * charW + 2;
+    const gap = m.r + 3;
+    const spots = [[m.x, m.y + gap + lineH / 2], [m.x, m.y - gap - lineH / 2],
+                   [m.x + gap + w / 2, m.y], [m.x - gap - w / 2, m.y]];
+    for (const [x, y] of spots) {
+      const box = { x0: x - w / 2, x1: x + w / 2, y0: y - lineH / 2, y1: y + lineH / 2 };
+      if (taken.some(t => box.x0 < t.x1 && box.x1 > t.x0 && box.y0 < t.y1 && box.y1 > t.y0)) continue;
+      taken.push(box);
+      placed[m.id] = { x, y };
+      break;
+    }
+  }
+  return placed;
+}
+
+// The satellite nearest a point, if one is within reach.
+function nearestMark(marks, x, y, reach = 16) {
+  let best = null;
+  let bestD = reach * reach;
+  for (const m of marks) {
+    const d = (m.x - x) ** 2 + (m.y - y) ** 2;
+    if (d <= bestD) { best = m.id; bestD = d; }
+  }
+  return best;
+}
+
+// How the reception map is painted behind the satellites: faint, so the
+// satellites stay the subject.
+const SKY_CELL_ALPHA = { good: 0.16, weak: 0.24, blocked: 0.26, unknown: 0.08 };
+function skyCellFills(colours) {
+  return { good: colours.ok, weak: colours.alert, blocked: colours.bad, unknown: colours.muted };
+}
+
+function drawSkyBackdrop(frame, colours) {
+  const { cx, cy, r } = frame;
+  const fill = skyCellFills(colours);
+  if (lastSkymap) {
+    // Azimuth 0 is north, clockwise; canvas angles start east, so shift by 90.
+    for (const c of lastSkymap.cells) {
+      const verdict = skyCellClass(c);
+      const outer = r * (1 - c.el / 90);
+      const inner = r * (1 - Math.min(90, c.el + lastSkymap.el_step) / 90);
+      const a0 = (c.az - 90) * Math.PI / 180;
+      const a1 = (c.az + lastSkymap.az_step - 90) * Math.PI / 180;
+      ctx.beginPath();
+      ctx.arc(cx, cy, outer, a0, a1);
+      ctx.arc(cx, cy, Math.max(0, inner), a1, a0, true);
+      ctx.closePath();
+      ctx.globalAlpha = SKY_CELL_ALPHA[verdict];
+      ctx.fillStyle = fill[verdict];
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
   ctx.strokeStyle = colours.grid;
   ctx.lineWidth = 1;
   for (const elev of [0, 30, 60]) {
-    const ringR = r * (1 - elev / 90);
     ctx.beginPath();
-    ctx.arc(cx, cy, ringR, 0, 2 * Math.PI);
+    ctx.arc(cx, cy, r * (1 - elev / 90), 0, 2 * Math.PI);
     ctx.stroke();
   }
-
   ctx.setLineDash([3, 4]);
   ctx.beginPath();
   ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
@@ -203,89 +345,365 @@ function drawSky() {
 
   ctx.fillStyle = colours.muted;
   ctx.font = `600 11px ${CANVAS_FONT}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
   ctx.fillText('N', cx, cy - r - 12);
   ctx.fillText('S', cx, cy + r + 12);
   ctx.fillText('E', cx + r + 12, cy);
   ctx.fillText('W', cx - r - 12, cy);
-
   ctx.font = `10px ${CANVAS_FONT}`;
-  ctx.fillText('30\u00b0', cx + 12, cy - r * 0.667 + 8);
-  ctx.fillText('60\u00b0', cx + 12, cy - r * 0.333 + 8);
+  ctx.fillText('30°', cx + 12, cy - r * 2 / 3 + 8);
+  ctx.fillText('60°', cx + 12, cy - r / 3 + 8);
+}
 
-  // Satellites in the fix are filled dots, bigger for a stronger signal; the
-  // rest are small grey ones. A ring in the background colour keeps dots that
-  // overlap apart. Numbers are in text colour: the dot carries the meaning.
-  ctx.font = `10px ${CANVAS_FONT}`;
-  for (const sat of satsAnimated) {
-    if (sat.el == null || sat.az == null) continue;
-    const { x, y } = projectSat(sat.el, sat.az, w, h);
-    const used = sat.used;
-    const ss = sat.ss || 0;
-    const radius = used ? 4 + Math.min(ss / 12, 4) : 3;
-
-    ctx.globalAlpha = used || ss > 25 ? 1 : 0.55;
-    ctx.fillStyle = used ? colours.ok : colours.muted;
-    ctx.strokeStyle = colours.surface;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, 2 * Math.PI);
-    ctx.fill();
-    ctx.stroke();
+function drawHorizonBackdrop(frame, colours) {
+  const { x0, y0, pw, ph } = frame;
+  const fill = skyCellFills(colours);
+  if (lastSkymap) {
+    for (const c of lastSkymap.cells) {
+      const verdict = skyCellClass(c);
+      const top = Math.min(90, c.el + lastSkymap.el_step);
+      ctx.globalAlpha = SKY_CELL_ALPHA[verdict];
+      ctx.fillStyle = fill[verdict];
+      ctx.fillRect(x0 + c.az / 360 * pw, y0 + (1 - top / 90) * ph,
+                   lastSkymap.az_step / 360 * pw, (top - c.el) / 90 * ph);
+    }
     ctx.globalAlpha = 1;
+  }
+  ctx.strokeStyle = colours.grid;
+  ctx.lineWidth = 1;
+  ctx.fillStyle = colours.muted;
+  ctx.font = `10px ${CANVAS_FONT}`;
+  ctx.textAlign = 'right';
+  for (const elev of [0, 30, 60, 90]) {
+    const y = y0 + (1 - elev / 90) * ph;
+    ctx.setLineDash(elev === 0 ? [] : [3, 4]);
+    ctx.beginPath();
+    ctx.moveTo(x0, y); ctx.lineTo(x0 + pw, y);
+    ctx.stroke();
+    ctx.fillText(`${elev}°`, x0 - 6, y);
+  }
+  ctx.textAlign = 'center';
+  ctx.font = `600 11px ${CANVAS_FONT}`;
+  ['N', 'E', 'S', 'W', 'N'].forEach((name, i) => {
+    const x = x0 + i / 4 * pw;
+    ctx.beginPath();
+    ctx.moveTo(x, y0); ctx.lineTo(x, y0 + ph);
+    ctx.stroke();
+    ctx.fillText(name, x, y0 + ph + 14);
+  });
+  ctx.setLineDash([]);
+}
 
-    ctx.fillStyle = used ? colours.text : colours.muted;
-    ctx.fillText(sat.prn, x, y + radius + 8);
+function drawWorldBackdrop(frame, colours) {
+  const { x0, y0, pw, ph } = frame;
+  const px = lon => x0 + (lon + 180) / 360 * pw;
+  const py = lat => y0 + (90 - lat) / 180 * ph;
+  if (worldLand) {
+    ctx.fillStyle = colours.muted;
+    ctx.globalAlpha = 0.22;
+    ctx.beginPath();
+    for (const ring of worldLand) {
+      for (let i = 0; i < ring.length; i += 2) {
+        if (i) ctx.lineTo(px(ring[i]), py(ring[i + 1])); else ctx.moveTo(px(ring[i]), py(ring[i + 1]));
+      }
+      ctx.closePath();
+    }
+    ctx.fill('evenodd');      // a ring inside another is a sea, not land
+    ctx.globalAlpha = 1;
+  }
+  ctx.strokeStyle = colours.grid;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 4]);
+  ctx.beginPath();
+  for (let lon = -120; lon <= 120; lon += 60) { ctx.moveTo(px(lon), y0); ctx.lineTo(px(lon), y0 + ph); }
+  for (const lat of [-60, -30, 30, 60]) { ctx.moveTo(x0, py(lat)); ctx.lineTo(x0 + pw, py(lat)); }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(x0, py(0)); ctx.lineTo(x0 + pw, py(0));      // the equator
+  ctx.stroke();
+  ctx.strokeRect(x0, y0, pw, ph);
+
+  ctx.fillStyle = colours.muted;
+  ctx.font = `11px ${CANVAS_FONT}`;
+  if (skyRedacted) {
+    ctx.fillText('Hidden for public viewers: the map would show where the antenna is.', x0 + pw / 2, y0 + ph / 2);
+  } else if (antenna) {
+    const x = px(antenna[1]);
+    const y = py(antenna[0]);
+    ctx.strokeStyle = colours.accent;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, 2 * Math.PI);
+    ctx.moveTo(x - 8, y); ctx.lineTo(x + 8, y);
+    ctx.moveTo(x, y - 8); ctx.lineTo(x, y + 8);
+    ctx.stroke();
   }
 }
 
+function drawSky() {
+  const colours = palette();
+  const w = canvasW;
+  const h = canvasH;
+  ctx.clearRect(0, 0, w, h);
+  lastMarks = [];
+  const frame = skyFrame(skyView, w, h);
+  if (!(frame.view === 'sky' ? frame.r > 0 : frame.pw > 0 && frame.ph > 0)) return;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.globalAlpha = 1;
+  if (frame.view === 'sky') drawSkyBackdrop(frame, colours);
+  else if (frame.view === 'horizon') drawHorizonBackdrop(frame, colours);
+  else drawWorldBackdrop(frame, colours);
+
+  // Each satellite and where it is drawn. Satellites in the fix are larger
+  // for a stronger signal; the rest are small and grey.
+  const marks = [];
+  for (const sat of satsAnimated) {
+    const xy = skyPoint(frame, sat);
+    if (!xy) continue;
+    const ss = sat.ss || 0;
+    marks.push({ id: String(sat.prn), x: xy.x, y: xy.y, r: sat.used ? 4 + Math.min(ss / 12, 4) : 3.5,
+                 text: sat.prn, sat });
+  }
+  lastMarks = marks;
+
+  // Trails: older is fainter. Each ends at the satellite's place now.
+  const newest = Date.now() / 1000;
+  ctx.lineCap = 'round';
+  for (const m of marks) {
+    const points = lastTrails[m.id];
+    if (!points || points.length === 0) continue;
+    const here = [points[points.length - 1][0] + 1, m.sat.el, m.sat.az, ...(m.sat.ground || [])];
+    const picked = m.id === hoverPrn;
+    ctx.strokeStyle = m.sat.used ? colours.ok : colours.muted;
+    ctx.lineWidth = picked ? 2.5 : 1.5;
+    for (const run of trailRuns([...points, here], frame)) {
+      for (let i = 1; i < run.length; i++) {
+        const age = Math.max(0, Math.min(1, (newest - run[i].t) / 7200));
+        ctx.globalAlpha = Math.min(1, (picked ? 0.45 : 0.1) + 0.5 * (1 - age));
+        ctx.beginPath();
+        ctx.moveTo(run[i - 1].x, run[i - 1].y);
+        ctx.lineTo(run[i].x, run[i].y);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Marks: unused first, so satellites in the fix lie on top. A ring in the
+  // background colour keeps marks that overlap apart.
+  const order = marks.slice().sort((a, b) => (a.sat.used ? 1 : 0) - (b.sat.used ? 1 : 0));
+  for (const m of order) {
+    const ss = m.sat.ss || 0;
+    ctx.globalAlpha = m.sat.used || ss > 25 ? 1 : 0.6;
+    ctx.fillStyle = m.sat.used ? colours.ok : colours.muted;
+    ctx.strokeStyle = colours.surface;
+    ctx.lineWidth = 2;
+    traceShape(ctx, m.sat.gnss, m.x, m.y, m.r);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  const picked = marks.find(m => m.id === hoverPrn);
+  if (picked) {
+    ctx.strokeStyle = colours.text;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(picked.x, picked.y, picked.r + 5, 0, 2 * Math.PI);
+    ctx.stroke();
+  }
+
+  // Numbers, where there is room: the picked satellite first, then those in
+  // the fix, strongest first. In text colour: the mark carries the meaning.
+  const rank = m => (m.id === hoverPrn ? 2000 : 0) + (m.sat.used ? 1000 : 0) + (m.sat.ss || 0);
+  const places = placeLabels(marks.slice().sort((a, b) => rank(b) - rank(a)));
+  ctx.font = `10px ${CANVAS_FONT}`;
+  for (const m of marks) {
+    const at = places[m.id];
+    if (!at) continue;
+    ctx.fillStyle = m.sat.used || m.id === hoverPrn ? colours.text : colours.muted;
+    ctx.fillText(m.text, at.x, at.y);
+  }
+  showSkyTip(picked);
+}
+
+// What is known about the picked satellite, beside it.
+function satDescription(sat) {
+  const ss = sat.ss || 0;
+  const lines = [`${sat.gnss && sat.gnss !== 'other' ? sat.gnss + ' ' : 'Satellite '}${sat.prn}`,
+                 `${sat.used ? 'used in the fix' : 'not used'} · ${ss ? Math.round(ss) + ' dB-Hz' : 'no signal'}`];
+  if (sat.el != null && sat.az != null) {
+    lines.push(`${Math.round(sat.el)}° up · bearing ${Math.round(((sat.az % 360) + 360) % 360)}°`);
+  }
+  return lines.join('\n');
+}
+
+function showSkyTip(mark) {
+  const tip = document.getElementById('sky-tip');
+  if (!tip || !tip.style) return;
+  if (!mark) { tip.style.display = 'none'; return; }
+  tip.textContent = satDescription(mark.sat);
+  tip.style.display = 'block';
+  const right = mark.x > canvasW * 0.6;
+  tip.style.left = right ? '' : `${mark.x + mark.r + 12}px`;
+  tip.style.right = right ? `${canvasW - mark.x + mark.r + 12}px` : '';
+  tip.style.top = `${Math.max(4, Math.min(canvasH - 58, mark.y - 26))}px`;
+}
+
+// Pick a satellite (or none): its mark, trail, number and bar stand out.
+function pickSat(prn) {
+  const id = prn == null ? null : String(prn);
+  if (id === hoverPrn) return;
+  hoverPrn = id;
+  skyDirty = true;
+  document.querySelectorAll('#sat-bars .sat-bar').forEach(bar => {
+    bar.classList.toggle('hover', bar.dataset.prn === hoverPrn);
+  });
+}
+canvas.addEventListener('mousemove', (ev) => {
+  const rect = canvas.getBoundingClientRect();
+  pickSat(nearestMark(lastMarks, ev.clientX - rect.left, ev.clientY - rect.top));
+});
+canvas.addEventListener('mouseleave', () => pickSat(null));
+{
+  const bars = document.getElementById('sat-bars');
+  bars.addEventListener('mouseover', (ev) => {
+    const bar = ev.target && ev.target.closest ? ev.target.closest('.sat-bar') : null;
+    pickSat(bar ? bar.dataset.prn : null);
+  });
+  bars.addEventListener('mouseleave', () => pickSat(null));
+}
+
 // The sky changes slowly, so 20 frames a second is plenty for easing the
-// satellites to their new places. With "reduce motion" set, no easing: redraw
-// once a second.
+// satellites to their new places, and nothing is drawn while nothing changes.
+// With "reduce motion" set there is no easing.
 const REDUCED_MOTION = typeof window.matchMedia === 'function' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const SKY_FRAME_MS = REDUCED_MOTION ? 1000 : 50;
+const SKY_FRAME_MS = 50;
 let lastSkyDraw = 0;
 function animateSats(now) {
   requestAnimationFrame(animateSats);
   if (now - lastSkyDraw < SKY_FRAME_MS) return;
-  lastSkyDraw = now;
+  let moving = false;
   for (let i = 0; i < satsAnimated.length; i++) {
     const sat = satsAnimated[i];
     const target = satsCurrent.find(s => s.prn === sat.prn);
-    if (target) {
-      if (target.el == null || target.az == null || sat.el == null || sat.az == null) {
-        // Position unknown on one side: nothing to ease between.
-        sat.el = target.el;
-        sat.az = target.az;
-      } else {
-        const dEl = target.el - sat.el;
-        // Take the short way round the compass (359 -> 1 is +2, not -358).
-        const dAz = ((target.az - sat.az + 540) % 360) - 180;
-        const step = REDUCED_MOTION ? 1 : 0.17;
-        sat.el += dEl * step;
-        sat.az = (sat.az + dAz * step + 360) % 360;
-      }
-      sat.ss = target.ss;
-      sat.used = target.used;
+    if (!target) continue;
+    if (target.el == null || target.az == null || sat.el == null || sat.az == null) {
+      // Position unknown on one side: nothing to ease between.
+      sat.el = target.el;
+      sat.az = target.az;
+    } else {
+      const dEl = target.el - sat.el;
+      // Take the short way round the compass (359 -> 1 is +2, not -358).
+      const dAz = ((target.az - sat.az + 540) % 360) - 180;
+      const step = REDUCED_MOTION ? 1 : 0.17;
+      if (Math.abs(dEl) > 0.02 || Math.abs(dAz) > 0.02) moving = true;
+      sat.el += dEl * step;
+      sat.az = (sat.az + dAz * step + 360) % 360;
     }
   }
+  if (!moving && !skyDirty) return;
+  lastSkyDraw = now;
+  skyDirty = false;
   drawSky();
 }
 
 function updateSats(newSats) {
   for (const ns of newSats) {
     const existing = satsAnimated.find(s => s.prn === ns.prn);
-    if (!existing) {
+    if (existing) {
+      // Everything but the direction, which is eased, changes at once.
+      Object.assign(existing, { ss: ns.ss, used: ns.used, gnss: ns.gnss, ground: ns.ground });
+    } else {
       satsAnimated.push({...ns});
     }
   }
   satsAnimated = satsAnimated.filter(s => newSats.find(n => n.prn === s.prn));
   satsCurrent = newSats;
+  skyDirty = true;
 }
 
 requestAnimationFrame(animateSats);
+
+// Which view is shown, remembered in this browser. The coastlines are only
+// fetched when the map is first asked for.
+function setSkyView(view) {
+  skyView = SKY_VIEWS.includes(view) ? view : 'sky';
+  document.querySelectorAll('#sky-view button').forEach(button => {
+    const on = button.dataset.view === skyView;
+    button.classList.toggle('active', on);
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  // The reception map is of the sky: it has no place on the world map.
+  const row = document.getElementById('skymap-legend-row');
+  if (row) row.hidden = skyView === 'world';
+  if (skyView === 'world' && worldLand === null) {
+    worldLand = [];
+    fetch('/static/world.json')
+      .then(res => (res.ok ? res.json() : { land: [] }))
+      .then(data => { worldLand = data.land || []; skyDirty = true; })
+      .catch(e => console.error(e));
+  }
+  skyDirty = true;
+}
+document.querySelectorAll('#sky-view button').forEach(button => {
+  button.addEventListener('click', () => {
+    setSkyView(button.dataset.view);
+    try { localStorage.setItem('sky-view', skyView); } catch (e) { /* private mode */ }
+  });
+});
+{
+  let saved = null;
+  try { saved = localStorage.getItem('sky-view'); } catch (e) { /* private mode */ }
+  setSkyView(saved);
+}
+
+// Under the picture: what the colours and shapes mean, with how many
+// satellites of each system are in the fix.
+function skyLegendItems(satellites) {
+  const systems = {};
+  for (const s of satellites || []) {
+    const name = s.gnss && s.gnss !== 'other' ? s.gnss : 'Other';
+    systems[name] = systems[name] || { name, used: 0, seen: 0 };
+    systems[name].seen += 1;
+    if (s.used) systems[name].used += 1;
+  }
+  return Object.values(systems).sort((a, b) => gnssRank(a.name) - gnssRank(b.name) || a.name.localeCompare(b.name));
+}
+
+function renderSkyLegend(satellites) {
+  const legend = document.getElementById('sky-legend');
+  if (!legend || !legend.appendChild) return;
+  legend.textContent = '';
+  const NS = 'http://www.w3.org/2000/svg';
+  const mark = (gnss, cls) => {
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 14 14');
+    svg.setAttribute('class', 'sky-mark ' + cls);
+    svg.setAttribute('aria-hidden', 'true');
+    const corners = shapeCorners(gnss, 7, 7, 4.2);
+    const shape = document.createElementNS(NS, corners ? 'polygon' : 'circle');
+    if (corners) shape.setAttribute('points', corners.map(c => c.map(v => v.toFixed(1)).join(',')).join(' '));
+    else { shape.setAttribute('cx', 7); shape.setAttribute('cy', 7); shape.setAttribute('r', 4.6); }
+    svg.appendChild(shape);
+    return svg;
+  };
+  const item = (node, text) => {
+    const span = document.createElement('span');
+    span.appendChild(node);
+    span.appendChild(document.createTextNode(text));
+    legend.appendChild(span);
+  };
+  item(mark('GPS', 'used'), 'in the fix');
+  item(mark('GPS', 'unused'), 'in view, not used');
+  for (const system of skyLegendItems(satellites)) {
+    item(mark(system.name, 'shape'), `${system.name} ${system.used} of ${system.seen}`);
+  }
+  const tail = document.createElement('span');
+  tail.textContent = 'tails: the last two hours';
+  legend.appendChild(tail);
+}
 
 function drawSparkline(values) {
   const colours = palette();
@@ -682,8 +1100,13 @@ function render(d) {
   document.getElementById('status-issues').textContent = health.issues.join(' \u00b7 ');
 
   if (gps.satellites) {
+    skyRedacted = !!d.redacted;
+    antenna = typeof gps.lat === 'number' && typeof gps.lon === 'number' ? [gps.lat, gps.lon] : null;
     updateSats(gps.satellites);
     renderSatBars(gps.satellites);
+    renderSkyLegend(gps.satellites);
+    canvas.setAttribute('aria-label', `${gps.sats_used || 0} of ${gps.sats_visible || 0} satellites in view are used in the fix. ` +
+      'The signal bars below list each one.');
     setText('skyview-meta', `${gps.sats_used || 0} used \u00b7 ${gps.sats_visible || 0} visible`);
   }
 
@@ -1396,11 +1819,15 @@ function positionText(gps, redacted) {
 
 function satBarsHtml(satellites) {
   if (!satellites || satellites.length === 0) return '<div class="empty">no satellites listed</div>';
-  return satellites.slice().sort((a, b) => (a.prn || 0) - (b.prn || 0)).map(s => {
+  // Grouped by system, then by number.
+  const order = (a, b) => gnssRank(a.gnss) - gnssRank(b.gnss) || (a.prn || 0) - (b.prn || 0);
+  return satellites.slice().sort(order).map(s => {
     const ss = Math.max(0, s.ss || 0);
     const pct = Math.min(100, (ss / 50) * 100);
-    const cls = s.used ? 'used' : ss >= 25 ? 'heard' : ss > 0 ? 'weak' : 'silent';
-    return `<div class="sat-bar ${cls}" title="Satellite ${esc(s.prn)}: ${ss ? ss + ' dB-Hz' : 'no signal'}${s.used ? ', used in the fix' : ''}">` +
+    const cls = (s.used ? 'used' : ss >= 25 ? 'heard' : ss > 0 ? 'weak' : 'silent') +
+      (String(s.prn) === hoverPrn ? ' hover' : '');
+    const system = s.gnss && s.gnss !== 'other' ? ` (${esc(s.gnss)})` : '';
+    return `<div class="sat-bar ${cls}" title="Satellite ${esc(s.prn)}${system}: ${ss ? ss + ' dB-Hz' : 'no signal'}${s.used ? ', used in the fix' : ''}" data-prn="${esc(s.prn)}">` +
       `<div class="sat-track"><div class="sat-ss">${ss ? Math.round(ss) : ''}</div>` +
       `<div class="sat-fill" style="height:${pct.toFixed(0)}%"></div></div>` +
       `<div class="sat-prn">${esc(s.prn)}</div></div>`;
@@ -1447,57 +1874,12 @@ function blockedDirections(cells) {
   return names.filter((_, i) => tally[i].known >= 2 && tally[i].blocked / tally[i].known >= 0.5);
 }
 
-function drawSkymap(map) {
-  const canvas2 = document.getElementById('skymap-canvas');
-  if (!canvas2 || !map) return;
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas2.getBoundingClientRect();
-  const w = rect.width || 300;
-  const h = rect.height || 300;
-  if (canvas2.width !== Math.round(w * dpr)) { canvas2.width = Math.round(w * dpr); canvas2.height = Math.round(h * dpr); }
-  const g = canvas2.getContext('2d');
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, w, h);
-  const colours = palette();
-  const cx = w / 2;
-  const cy = h / 2;
-  const r = Math.min(w, h) / 2 - 22;
-  if (r <= 0) return;
-  const fill = { good: colours.ok, weak: colours.alert, blocked: colours.bad, unknown: colours.muted };
-  const alpha = { good: 0.55, weak: 0.5, blocked: 0.55, unknown: 0.15 };
-  // Azimuth 0 is north, clockwise; canvas angles start east, so shift by 90.
-  for (const c of map.cells) {
-    const verdict = skyCellClass(c);
-    const outer = r * (1 - c.el / 90);
-    const inner = r * (1 - Math.min(90, c.el + map.el_step) / 90);
-    const a0 = (c.az - 90) * Math.PI / 180;
-    const a1 = (c.az + map.az_step - 90) * Math.PI / 180;
-    g.beginPath();
-    g.arc(cx, cy, outer, a0, a1);
-    g.arc(cx, cy, Math.max(0, inner), a1, a0, true);
-    g.closePath();
-    g.globalAlpha = alpha[verdict];
-    g.fillStyle = fill[verdict];
-    g.fill();
-  }
-  g.globalAlpha = 1;
-  g.strokeStyle = colours.grid;
-  g.lineWidth = 1;
-  for (const elev of [0, 30, 60]) {
-    g.beginPath();
-    g.arc(cx, cy, r * (1 - elev / 90), 0, 2 * Math.PI);
-    g.stroke();
-  }
-  g.fillStyle = colours.muted;
-  g.font = `600 11px ${CANVAS_FONT}`;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText('N', cx, cy - r - 11);
-  g.fillText('S', cx, cy + r + 11);
-  g.fillText('E', cx + r + 11, cy);
-  g.fillText('W', cx - r - 11, cy);
-
+// The key to the reception map painted behind the sky, and which directions
+// it shows as blocked.
+function renderSkymapLegend(map) {
   const legend = document.getElementById('skymap-legend');
+  if (!legend || !map) return;
+  const fill = skyCellFills(palette());
   legend.textContent = '';
   for (const [cls, label] of [['good', 'heard well'], ['weak', 'weak'], ['blocked', 'blocked'], ['unknown', 'not enough passes yet']]) {
     const item = document.createElement('span');
@@ -1513,7 +1895,7 @@ function drawSkymap(map) {
   note.textContent = map.cells.length === 0 ? 'collecting: satellites are counted once a minute'
     : blocked.length ? `mostly blocked towards ${blocked.join(', ')}` : 'no blocked direction found';
   legend.appendChild(note);
-  canvas2.setAttribute('aria-label', `Sky visibility map: ${note.textContent}`);
+  skyDirty = true;
 }
 
 async function fetchSkymap() {
@@ -1521,7 +1903,7 @@ async function fetchSkymap() {
     const res = await fetch('/api/skymap', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     lastSkymap = await res.json();
-    drawSkymap(lastSkymap);
+    renderSkymapLegend(lastSkymap);
   } catch (e) {
     console.error(e);
   }
@@ -1558,6 +1940,21 @@ function clientsView(clients) {
   const sorted = real.slice().sort((a, b) => (a.last_s == null ? Infinity : a.last_s) - (b.last_s == null ? Infinity : b.last_s));
   const recent = real.filter(c => c.last_s != null && c.last_s < 3600).length;
   return { sorted, total: real.length, recent };
+}
+
+// Each satellite's trail, refreshed every minute.
+const TRAILS_REFRESH_MS = 60 * 1000;
+async function fetchTrails() {
+  try {
+    const res = await fetch('/api/trails', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const trails = {};
+    for (const t of (await res.json()).trails || []) trails[String(t.prn)] = t.points;
+    lastTrails = trails;
+    skyDirty = true;
+  } catch (e) {
+    console.error(e);
+  }
 }
 
 // ============================================================================
@@ -1599,7 +1996,7 @@ document.querySelectorAll('details.collapsible').forEach(d => {
   try { if (localStorage.getItem(key) === 'open') d.open = true; } catch (e) { /* private mode */ }
   d.addEventListener('toggle', () => {
     try { localStorage.setItem(key, d.open ? 'open' : 'closed'); } catch (e) { /* ignore */ }
-    if (d.open) { drawSkymap(lastSkymap); if (lastHistory) renderHistory(lastHistory); }
+    if (d.open) { skyDirty = true; if (lastHistory) renderHistory(lastHistory); }
   });
 });
 
@@ -1616,7 +2013,8 @@ function themeChoice(stored) {
 // Drawings take their colours from the theme, so draw them again.
 function redrawForTheme() {
   lastTabStatus = null;
-  drawSkymap(lastSkymap);
+  renderSkymapLegend(lastSkymap);
+  skyDirty = true;
   if (lastHistory) renderHistory(lastHistory);
   if (lastStatus) render(lastStatus);
 }
@@ -1677,9 +2075,9 @@ const GLOSSARY = {
   'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
   // GPS
-  'Satellites now': 'The satellites the receiver lists right now, placed where they are in the sky: the centre is straight up, the outer ring is the horizon, north is at the top. Green ones are used for the position and time fix.',
+  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: the point on Earth each satellite is over, with the antenna marked. Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out.',
   'Signal strength': 'Signal strength of each satellite in dB-Hz, labelled with its number. Above about 35 is good, around 25 is marginal, below 20 is usually too weak to use. Green bars are satellites in the fix.',
-  'Sky visibility (last weeks)': 'Where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
+  'Sky visibility (last weeks)': 'The colours behind the Sky and Horizon views: where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 
   // Network and details
   'Agreement': 'Where each source puts the time compared with this server\'s clock: the dot is its offset, the line its error margin. The scale is even in powers of ten (centre 0, halfway out 10 µs, edge 100 ms) so nanoseconds and milliseconds fit on one bar. Green: within 10 µs, or as close as the source\'s own margin allows. Yellow: up to three margins away. Red: further.',
@@ -1901,3 +2299,5 @@ fetchDaySummary();
 setInterval(fetchDaySummary, HISTORY_REFRESH_MS);
 fetchSkymap();
 setInterval(fetchSkymap, SKYMAP_REFRESH_MS);
+fetchTrails();
+setInterval(fetchTrails, TRAILS_REFRESH_MS);

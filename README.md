@@ -129,7 +129,7 @@ Everything specific to one site (who may use the server, the NTS host name, the 
 | Path | Installed to | Purpose |
 |---|---|---|
 | `dashboard/chrony_dashboard.py` | `/opt/chrony-dashboard/` | Dashboard server and data collectors |
-| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js` and `theme.js`. It uses the viewer's system fonts |
+| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js`, `theme.js` and `world.json` (coastlines for the satellites' World view). It uses the viewer's system fonts |
 | `systemd/chrony-webpage.service` | `/etc/systemd/system/` | Dashboard service (runs as `_chrony`, sandboxed) |
 | `site/etc/default/chrony-dashboard` | `/etc/default/` | **Site setting:** dashboard options (reverse proxy address, time zone) |
 | `site/etc/chrony/conf.d/site.conf` | `/etc/chrony/conf.d/` | **Site setting:** who may use the server, NTS certificate and host name |
@@ -370,7 +370,9 @@ The dashboard exists because every existing chrony monitoring tool is either ugl
 ## License
 
 [MIT](LICENSE). The dashboard page uses the viewer's own system fonts and loads
-nothing from other sites.
+nothing from other sites. The coastlines in `dashboard/static/world.json` are made
+from [Natural Earth](https://www.naturalearthdata.com/) 1:110m land data, which is
+in the public domain, by `tools/make_world_outline.py`.
 
 ## Acknowledgments
 

@@ -76,6 +76,7 @@ remote_diff() {
       dashboard/static/dashboard.css:/opt/chrony-dashboard/static/dashboard.css \
       dashboard/static/dashboard.js:/opt/chrony-dashboard/static/dashboard.js \
       dashboard/static/theme.js:/opt/chrony-dashboard/static/theme.js \
+      dashboard/static/world.json:/opt/chrony-dashboard/static/world.json \
       systemd/chrony-webpage.service:/etc/systemd/system/chrony-webpage.service \
       site/etc/default/chrony-dashboard:/etc/default/chrony-dashboard \
       $1; do

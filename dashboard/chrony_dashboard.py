@@ -28,6 +28,7 @@ import time
 import hashlib
 import ipaddress
 import logging
+import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from html import escape as html_escape
@@ -216,7 +217,13 @@ def redact(data):
     out["clients"] = [dict(c, host=mask_address(c.get("host", "")))
                       for c in data.get("clients", [])]
     out["system"] = dict(data.get("system", {}), ip="—")
-    out["gps"] = dict(data.get("gps", {}), lat=None, lon=None)
+    gps = dict(data.get("gps", {}), lat=None, lon=None)
+    # Where each satellite is over the Earth gives the antenna away to within
+    # a town or so, by simple trigonometry: leave that out too.
+    if "satellites" in gps:
+        gps["satellites"] = [{k: v for k, v in sat.items() if k != "ground"}
+                             for sat in gps["satellites"]]
+    out["gps"] = gps
     return out
 
 
@@ -749,6 +756,54 @@ def _gps_monitor(interval=FIX_MONITOR_INTERVAL_S):
         time.sleep(interval)
 
 
+# gpsd's gnssid, as u-blox numbers the satellite systems.
+GNSS_NAMES = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 4: "IMES",
+              5: "QZSS", 6: "GLONASS", 7: "NavIC"}
+# Without a gnssid (older gpsd, NMEA-only receivers) the PRN's range says it.
+PRN_RANGES = [(1, 32, "GPS"), (33, 64, "SBAS"), (65, 96, "GLONASS"),
+              (120, 158, "SBAS"), (193, 200, "QZSS"), (201, 237, "BeiDou"),
+              (301, 336, "Galileo"), (401, 437, "BeiDou")]
+# Distance of each system's satellites from the centre of the Earth, km.
+# SBAS, QZSS and NavIC are at geostationary height; BeiDou's few satellites
+# up there are placed as if at its usual height, a few degrees out.
+ORBIT_RADIUS_KM = {"GPS": 26560, "GLONASS": 25510, "Galileo": 29600,
+                   "BeiDou": 27906, "SBAS": 42164, "QZSS": 42164, "NavIC": 42164}
+EARTH_RADIUS_KM = 6371.0
+
+
+def constellation(sat):
+    """Which satellite system a gpsd satellite entry belongs to."""
+    name = GNSS_NAMES.get(sat.get("gnssid"))
+    if name:
+        return name
+    prn = sat.get("PRN") or 0
+    for low, high, system in PRN_RANGES:
+        if low <= prn <= high:
+            return system
+    return "other"
+
+
+def ground_point(lat, lon, az, el, radius_km):
+    """The point on Earth a satellite is over, as [lat, lon] in degrees.
+
+    The satellite is seen from (lat, lon) at azimuth `az` and elevation `el`,
+    and is `radius_km` from the Earth's centre. The angle at the centre
+    between observer and satellite follows from the triangle they make; the
+    point is that far along the great circle leaving the observer at `az`.
+    """
+    el_r = math.radians(el)
+    reach = math.acos(EARTH_RADIUS_KM / radius_km * math.cos(el_r)) - el_r
+    lat_r, az_r = math.radians(lat), math.radians(az)
+    sin_lat = (math.sin(lat_r) * math.cos(reach)
+               + math.cos(lat_r) * math.sin(reach) * math.cos(az_r))
+    sin_lat = max(-1.0, min(1.0, sin_lat))
+    lon_r = math.radians(lon) + math.atan2(
+        math.sin(az_r) * math.sin(reach) * math.cos(lat_r),
+        math.cos(reach) - math.sin(lat_r) * sin_lat)
+    return [round(math.degrees(math.asin(sin_lat)), 1),
+            round((math.degrees(lon_r) + 180) % 360 - 180, 1)]
+
+
 def get_gpsd_data():
     """Query gpsd directly over TCP. Works regardless of service user."""
     try:
@@ -770,6 +825,7 @@ def get_gpsd_data():
                     best_snr = max(best_snr, ss)
                 sat_list.append({
                     "prn": sat.get("PRN", 0),
+                    "gnss": constellation(sat),
                     "el": sat.get("el"),
                     "az": sat.get("az"),
                     "ss": ss,
@@ -791,6 +847,12 @@ def get_gpsd_data():
             lon = tpv.get("lon")
             alt = next((tpv[k] for k in ("altMSL", "alt", "altHAE")
                         if tpv.get(k) is not None), None)
+        if lat is not None and lon is not None:
+            for sat in sat_list:
+                if sat["el"] is not None and sat["az"] is not None and sat["el"] >= 0:
+                    sat["ground"] = ground_point(
+                        lat, lon, sat["az"], sat["el"],
+                        ORBIT_RADIUS_KM.get(sat["gnss"], ORBIT_RADIUS_KM["GPS"]))
 
         return {
             "available": True,
@@ -1638,6 +1700,54 @@ class SkyMap:
 SKYMAP = SkyMap()
 
 
+class SkyTrails:
+    """Where each satellite has been in the sky over the last two hours.
+
+    One point per satellite every two minutes: [time, elevation, azimuth] and,
+    while the antenna's position is known, the point on Earth it was over.
+    Kept in memory only; after a restart the trails grow back.
+    """
+
+    KEEP_S = 2 * 3600
+    SPACING_S = 110       # just under two minutes: the recorder ticks each minute
+
+    def __init__(self):
+        self.trails = {}   # prn -> {"gnss": name, "points": deque}
+        self._lock = threading.Lock()
+
+    def add(self, satellites, now=None):
+        """Note where the listed satellites are now."""
+        now = time.time() if now is None else now
+        with self._lock:
+            for sat in satellites:
+                el, az = sat.get("el"), sat.get("az")
+                if el is None or az is None or el < 0:
+                    continue
+                trail = self.trails.setdefault(
+                    sat.get("prn"), {"gnss": sat.get("gnss"), "points": collections.deque()})
+                points = trail["points"]
+                if points and now - points[-1][0] < self.SPACING_S:
+                    continue
+                points.append([int(now), round(el), round(az), *(sat.get("ground") or [])])
+            for prn in list(self.trails):
+                points = self.trails[prn]["points"]
+                while points and now - points[0][0] > self.KEEP_S:
+                    points.popleft()
+                if not points:
+                    del self.trails[prn]
+
+    def report(self, with_ground=True):
+        """The trails for the page; without ground points for public viewers."""
+        with self._lock:
+            return {"spacing_s": self.SPACING_S, "trails": [
+                {"prn": prn, "gnss": trail["gnss"],
+                 "points": [list(pt) if with_ground else list(pt[:3]) for pt in trail["points"]]}
+                for prn, trail in self.trails.items()]}
+
+
+TRAILS = SkyTrails()
+
+
 def _history_recorder(interval=60):
     """Add one sample a minute to HISTORY. Runs as a daemon thread."""
     while True:
@@ -1647,6 +1757,7 @@ def _history_recorder(interval=60):
             gps = snapshot.get("gps", {})
             if gps.get("available"):
                 SKYMAP.add(gps.get("satellites", []))
+                TRAILS.add(gps.get("satellites", []))
         except Exception:  # noqa: BLE001 - the recorder must outlive any bug
             log.exception("history: could not record a sample")
         time.sleep(interval - time.time() % interval)
@@ -1679,6 +1790,8 @@ STATIC_FILES = {
     "/static/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     # Sets the saved light/dark theme before the page is painted.
     "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
+    # Coastlines for the satellites' world view, fetched when it is opened.
+    "/static/world.json": ("world.json", "application/json"),
 }
 ASSETS = {}   # URL path -> {"body", "gzip", "type", "version"}
 PAGE = {}     # {"body", "gzip"} for index.html
@@ -1805,6 +1918,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"status": "ERROR"}, status=500)
         elif path == "/api/skymap":
             self.send_json(SKYMAP.report())
+        elif path == "/api/trails":
+            self.send_json(TRAILS.report(
+                with_ground=viewer_is_local(self.client_address[0], self.headers)))
         elif path == "/api/time":
             # The server's clock, read as late as possible before answering,
             # for the page to work out how far the viewer's clock is off.

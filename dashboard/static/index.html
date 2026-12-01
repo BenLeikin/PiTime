@@ -99,43 +99,46 @@
         <div class="skyview-card">
           <div class="skyview-header">
             <span class="title">Satellites now</span>
-            <span class="legend">
-              <span class="dot used"></span>Used
-              <span class="dot visible"></span>Visible
-              <span id="skyview-meta" class="skyview-meta">—</span>
-            </span>
+            <span class="skyview-meta" id="skyview-meta">—</span>
+            <div class="range-buttons" id="sky-view" role="group" aria-label="How to show the satellites">
+              <button type="button" data-view="sky" class="active" aria-pressed="true">Sky</button>
+              <button type="button" data-view="horizon" aria-pressed="false">Horizon</button>
+              <button type="button" data-view="world" aria-pressed="false">World</button>
+            </div>
           </div>
-          <canvas id="skyview-canvas" role="img" aria-label="Sky view of the satellites the GPS receiver sees"></canvas>
+          <div class="sky-box">
+            <canvas id="skyview-canvas" role="img" aria-label="The satellites the GPS receiver sees"></canvas>
+            <div class="chart-tip" id="sky-tip"></div>
+          </div>
+          <div class="sky-legend" id="sky-legend"></div>
+          <div class="sky-legend" id="skymap-legend-row">
+            <span data-tip-key="Sky visibility (last weeks)">Reception over the last weeks</span>
+            <span class="history-legend" id="skymap-legend"></span>
+          </div>
           <div class="sat-bars-head"><span data-tip-key="Signal strength">Signal strength (dB-Hz)</span> <span class="sat-bars-key">35+ good, 25 marginal</span></div>
           <div class="sat-bars" id="sat-bars" role="img" aria-label="Signal strength of each satellite"></div>
         </div>
-        <div class="card">
-          <div class="card-title">GPS receiver</div>
-          <div class="stat-row"><span class="stat-key">Fix mode</span><span class="stat-val" id="g-fix">—</span></div>
-          <div class="stat-row"><span class="stat-key">Satellites used / visible</span><span class="stat-val" id="g-sats">—</span></div>
-          <div class="stat-row"><span class="stat-key">Best SNR (dB-Hz)</span><span class="stat-val" id="g-snr">—</span></div>
-          <div class="stat-row"><span class="stat-key">HDOP</span><span class="stat-val" id="g-hdop">—</span></div>
-          <div class="stat-row"><span class="stat-key">PDOP</span><span class="stat-val" id="g-pdop">—</span></div>
-          <div class="stat-row"><span class="stat-key">Position</span><span class="stat-val" id="g-pos">—</span></div>
-          <div class="stat-row"><span class="stat-key">Altitude</span><span class="stat-val" id="g-alt">—</span></div>
-          <div class="stat-row"><span class="stat-key">Fix held for</span><span class="stat-val" id="g-fix-age">—</span></div>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-title">PPS offset (recent samples)</div>
-          <svg class="sparkline" id="pps-spark" preserveAspectRatio="none" role="img" aria-label="Recent PPS offsets"></svg>
-          <div class="stat-row"><span class="stat-key">Min</span><span class="stat-val" id="pps-min">—</span></div>
-          <div class="stat-row"><span class="stat-key">Max</span><span class="stat-val" id="pps-max">—</span></div>
-          <div class="stat-row"><span class="stat-key">Range</span><span class="stat-val" id="pps-range">—</span></div>
-          <div class="stat-row"><span class="stat-key">Sample count</span><span class="stat-val" id="pps-count">—</span></div>
-          <div class="stat-row"><span class="stat-key">PPS interrupts</span><span class="stat-val" id="pps-irq">—</span></div>
-        </div>
-        <div class="card">
-          <div class="card-title">Sky visibility (last weeks)</div>
-          <canvas id="skymap-canvas" class="skymap-canvas" role="img" aria-label="Where in the sky satellites are heard and where they are blocked"></canvas>
-          <div class="history-legend" id="skymap-legend"></div>
+        <div class="stack">
+          <div class="card">
+            <div class="card-title">GPS receiver</div>
+            <div class="stat-row"><span class="stat-key">Fix mode</span><span class="stat-val" id="g-fix">—</span></div>
+            <div class="stat-row"><span class="stat-key">Satellites used / visible</span><span class="stat-val" id="g-sats">—</span></div>
+            <div class="stat-row"><span class="stat-key">Best SNR (dB-Hz)</span><span class="stat-val" id="g-snr">—</span></div>
+            <div class="stat-row"><span class="stat-key">HDOP</span><span class="stat-val" id="g-hdop">—</span></div>
+            <div class="stat-row"><span class="stat-key">PDOP</span><span class="stat-val" id="g-pdop">—</span></div>
+            <div class="stat-row"><span class="stat-key">Position</span><span class="stat-val" id="g-pos">—</span></div>
+            <div class="stat-row"><span class="stat-key">Altitude</span><span class="stat-val" id="g-alt">—</span></div>
+            <div class="stat-row"><span class="stat-key">Fix held for</span><span class="stat-val" id="g-fix-age">—</span></div>
+          </div>
+          <div class="card">
+            <div class="card-title">PPS offset (recent samples)</div>
+            <svg class="sparkline" id="pps-spark" preserveAspectRatio="none" role="img" aria-label="Recent PPS offsets"></svg>
+            <div class="stat-row"><span class="stat-key">Min</span><span class="stat-val" id="pps-min">—</span></div>
+            <div class="stat-row"><span class="stat-key">Max</span><span class="stat-val" id="pps-max">—</span></div>
+            <div class="stat-row"><span class="stat-key">Range</span><span class="stat-val" id="pps-range">—</span></div>
+            <div class="stat-row"><span class="stat-key">Sample count</span><span class="stat-val" id="pps-count">—</span></div>
+            <div class="stat-row"><span class="stat-key">PPS interrupts</span><span class="stat-val" id="pps-irq">—</span></div>
+          </div>
         </div>
       </div>
     </section>

@@ -691,6 +691,71 @@ class SkyMapTests(TempDirTest):
         self.assertEqual(keys, [(0, 0), (350, 80)])   # below the horizon is ignored
 
 
+class SatelliteGeometryTests(unittest.TestCase):
+    def test_constellation_from_gnssid_or_prn(self):
+        self.assertEqual(cd.constellation({"PRN": 3, "gnssid": 0}), "GPS")
+        self.assertEqual(cd.constellation({"PRN": 46, "gnssid": 1}), "SBAS")
+        self.assertEqual(cd.constellation({"PRN": 301, "gnssid": 2}), "Galileo")
+        self.assertEqual(cd.constellation({"PRN": 70, "gnssid": 6}), "GLONASS")
+        # No gnssid: the PRN's range says it.
+        self.assertEqual(cd.constellation({"PRN": 12}), "GPS")
+        self.assertEqual(cd.constellation({"PRN": 194}), "QZSS")
+        self.assertEqual(cd.constellation({"PRN": 70}), "GLONASS")
+        self.assertEqual(cd.constellation({"PRN": 310}), "Galileo")
+        self.assertEqual(cd.constellation({"PRN": 999}), "other")
+        self.assertEqual(cd.constellation({}), "other")
+
+    def test_ground_point(self):
+        gps = cd.ORBIT_RADIUS_KM["GPS"]
+        # Straight overhead: the satellite is over the antenna.
+        self.assertEqual(cd.ground_point(37.0, -122.0, 0, 90, gps), [37.0, -122.0])
+        # On the horizon a GPS satellite is 76 degrees round the Earth:
+        # due north from the equator that is latitude 76.
+        lat, lon = cd.ground_point(0.0, 10.0, 0, 0, gps)
+        self.assertAlmostEqual(lat, 76.1, delta=0.2)
+        self.assertEqual(lon, 10.0)
+        # Due east from the equator stays on the equator.
+        lat, lon = cd.ground_point(0.0, 10.0, 90, 0, gps)
+        self.assertEqual(lat, 0.0)
+        self.assertAlmostEqual(lon, 86.1, delta=0.2)
+        # Longitude wraps at the date line.
+        lat, lon = cd.ground_point(0.0, 170.0, 90, 30, gps)
+        self.assertTrue(-180 <= lon < -130, lon)
+        # A geostationary satellite seen due south at 40 N sits on the equator.
+        lat, lon = cd.ground_point(40.0, -100.0, 180, 43.7, cd.ORBIT_RADIUS_KM["SBAS"])
+        self.assertAlmostEqual(lat, 0.0, delta=0.5)
+        self.assertEqual(lon, -100.0)
+
+    def test_gps_data_carries_constellation_and_ground_point(self):
+        with mock.patch.object(cd, "_read_gpsd", lambda: (
+                {"mode": 3, "lat": 37.0, "lon": -122.0},
+                {"satellites": [{"PRN": 3, "gnssid": 0, "el": 90, "az": 0, "ss": 40, "used": True},
+                                {"PRN": 194, "el": None, "az": None, "ss": 0}]}, None)):
+            gps = cd.get_gpsd_data()
+        first, second = gps["satellites"]
+        self.assertEqual((first["gnss"], first["ground"]), ("GPS", [37.0, -122.0]))
+        self.assertEqual(second["gnss"], "QZSS")
+        self.assertNotIn("ground", second)       # no direction, no ground point
+
+    def test_trails_keep_two_hours_at_two_minute_spacing(self):
+        trails = cd.SkyTrails()
+        sat = {"prn": 7, "gnss": "GPS", "el": 40.4, "az": 181.6}
+        for minute in range(0, 150):
+            trails.add([dict(sat, az=sat["az"] + minute / 10)], now=minute * 60)
+        (trail,) = trails.report()["trails"]
+        times = [pt[0] for pt in trail["points"]]
+        self.assertEqual(times[-1], 148 * 60)                       # every other minute
+        self.assertTrue(all(b - a == 120 for a, b in zip(times, times[1:], strict=False)))
+        self.assertGreaterEqual(times[0], 149 * 60 - trails.KEEP_S)
+        self.assertEqual(trail["points"][0][1], 40)                 # whole degrees
+        # A satellite that has set is forgotten once its trail has aged out.
+        trails.add([], now=149 * 60 + trails.KEEP_S + 1)
+        self.assertEqual(trails.report()["trails"], [])
+        # Below the horizon or without a direction: not recorded.
+        trails.add([{"prn": 9, "el": -2, "az": 10}, {"prn": 10, "el": None, "az": None}], now=1)
+        self.assertEqual(trails.report()["trails"], [])
+
+
 class VersionTests(unittest.TestCase):
     def test_version_matches_the_changelog(self):
         changelog = (ROOT / "CHANGELOG.md").read_text()
@@ -927,6 +992,22 @@ class PrivacyTests(unittest.TestCase):
         self.assertEqual(data["clients"][0]["host"], "203.0.113.57")
         self.assertEqual(data["gps"]["lat"], 37.1)
 
+    def test_redact_hides_where_satellites_are_over_the_earth(self):
+        # A satellite's ground point and its direction together give the
+        # antenna's position by trigonometry.
+        sat = {"prn": 7, "gnss": "GPS", "el": 40, "az": 180, "ground": [-3.2, -122.2]}
+        data = {"gps": {"lat": 37.1, "lon": -122.2, "satellites": [sat]}}
+        out = cd.redact(data)
+        self.assertEqual(out["gps"]["satellites"],
+                         [{"prn": 7, "gnss": "GPS", "el": 40, "az": 180}])
+        self.assertIn("ground", data["gps"]["satellites"][0])
+        trails = cd.SkyTrails()
+        trails.add([sat], now=1000)
+        self.assertEqual(trails.report(with_ground=False)["trails"][0]["points"],
+                         [[1000, 40, 180]])
+        self.assertEqual(trails.report()["trails"][0]["points"],
+                         [[1000, 40, 180, -3.2, -122.2]])
+
 
 class LoggingTests(unittest.TestCase):
     def test_recurring_warning_is_logged_once_per_interval(self):
@@ -1036,6 +1117,21 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(json.loads(body)["range"], "7d")
             self.assertEqual(json.loads(body)["step"], 7 * 86400 / 360)
             self.assertEqual(self.get("/api/history?range=1y")[0], 400)
+
+    def test_trails_and_world_outline_are_served(self):
+        sat = {"prn": 7, "gnss": "GPS", "el": 40, "az": 180, "ground": [-3.2, -122.2]}
+        trails = cd.SkyTrails()
+        trails.add([sat], now=1000)
+        with mock.patch.object(cd, "TRAILS", trails):
+            status, _, body = self.get("/api/trails")
+        self.assertEqual(status, 200)
+        # The test client is on this machine: a local viewer, ground points included.
+        self.assertEqual(json.loads(body)["trails"],
+                         [{"prn": 7, "gnss": "GPS", "points": [[1000, 40, 180, -3.2, -122.2]]}])
+        status, headers, body = self.get("/static/world.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertIsInstance(json.loads(body)["land"], list)
 
     def test_page_needs_no_fonts_from_anywhere(self):
         # System fonts only: nothing to fetch from this server or another.
