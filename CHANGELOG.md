@@ -2,6 +2,30 @@
 
 Notable changes to this project. Versions follow [semantic versioning](https://semver.org/): the major number changes when an upgrade needs action on an existing install.
 
+## [2.9.0] - 2026-12-01
+
+### Added
+
+- **Satellites now: three views in one card.** Sky is the dome overhead. Horizon unrolls the same sky, compass direction across and height up. World shows the point on Earth each satellite is over, with the antenna marked. The choice is remembered in the browser.
+- **The reception map is painted behind the Sky and Horizon views**, so a satellite can be seen heading for a blocked patch of sky. The separate "Sky visibility" card is gone; the PPS offset card sits under GPS receiver.
+- **Tails.** Each satellite has a fading line of its last two hours. The server keeps them in memory (`/api/trails`, one point every two minutes), so they start empty after a restart and grow back.
+- **Pointing at a satellite's mark or its signal bar picks it out in both**, thickens its tail and shows a readout: system, number, used or not, signal, height and bearing.
+- **A shape for each satellite system** (circle for GPS; others for Galileo, GLONASS, BeiDou, QZSS and SBAS) with a count of each in the legend. Signal bars are grouped by system. Each satellite in `/api/status` has `gnss`, and `ground` (the point on Earth it is over) while the antenna's position is known.
+- `tools/make_world_outline.py` makes the World view's coastlines, `dashboard/static/world.json`, from Natural Earth 1:110m land data (public domain).
+
+### Changed
+
+- Satellite numbers are drawn only where there is room; the rest show when the satellite is pointed at.
+- The satellite picture is redrawn only when something changes, not 20 times a second.
+
+### Fixed
+
+- **Satellites in the Sky view were drawn closer to the centre than the rings said**: one 30° up sat halfway in, not a third. Satellites, rings and the reception map now share one even scale.
+
+### Privacy
+
+- Viewers outside the server's own network get no ground points, so the World view is hidden for them: a satellite's ground point with its direction gives the antenna's position by simple trigonometry.
+
 ## [2.8.0] - 2026-12-01
 
 ### Added
