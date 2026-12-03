@@ -462,18 +462,24 @@ header {
 .skyview-header { flex-wrap: wrap; }
 .skyview-meta { margin-right: auto; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 
-/* Replay of the last day: play, a slider whose right end is now, the moment shown. */
+/* Replay of the last day: play, a slider whose right end is now, the moment shown.
+   Nothing in the row changes size as the time changes, so the slider stays put.
+   Where the card is too narrow for a useful slider beside them, the label and
+   button go on a second row. */
 .sky-replay {
-  display: flex; align-items: center; gap: 0.6rem; padding: 0.3rem 1.1rem 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; padding: 0.3rem 1.1rem 0;
   font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums;
 }
-.sky-replay input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.sky-replay input[type="range"] { flex: 1 1 14rem; min-width: min(14rem, 60%); accent-color: var(--accent); }
 .sky-replay button, .use-row button {
   font: inherit; font-size: 0.75rem; color: var(--text); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-radius: 6px; padding: 0.1rem 0.55rem; cursor: pointer;
 }
 .sky-replay button:hover, .use-row button:hover { color: var(--heading); border-color: var(--accent); }
-#replay-label { min-width: 3.5em; text-align: right; white-space: nowrap; }
+#replay-play { min-width: 2.2rem; }   /* the play and stop signs differ in width */
+#replay-label { min-width: 12em; margin-left: auto; text-align: right; white-space: nowrap; }
+/* Kept in the row while unused, so the row is the same either way. */
+#replay-live.unused { visibility: hidden; }
 
 /* The picture and the readout for the satellite pointed at. */
 .sky-box { position: relative; flex: 1 1 auto; min-height: 360px; }

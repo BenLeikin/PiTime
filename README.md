@@ -233,6 +233,10 @@ its icon; crawlers are left with the page's own.
 **Who sees what.** Viewers on the server's own network see everything.
 Everyone else gets a snapshot with client addresses shortened
 (`203.0.113.x`) and without the server's address or the antenna position.
+The satellites' World view needs a position to place them from: for these
+viewers it is the antenna's, rounded to the nearest 5 degrees (a few hundred
+kilometres), and the antenna is not marked. The true points would give the
+position away to within a few kilometres.
 Behind a reverse proxy, pass its address with `--trusted-proxy` and have it
 send `X-Real-IP`: the dashboard then judges viewers, and counts visitors, by
 the address the proxy reports. A request forwarded by any other proxy is

@@ -1202,21 +1202,55 @@ class PrivacyTests(unittest.TestCase):
         self.assertEqual(data["clients"][0]["host"], "203.0.113.57")
         self.assertEqual(data["gps"]["lat"], 37.1)
 
-    def test_redact_hides_where_satellites_are_over_the_earth(self):
-        # A satellite's ground point and its direction together give the
-        # antenna's position by trigonometry.
-        sat = {"prn": 7, "gnss": "GPS", "el": 40, "az": 180, "ground": [-3.2, -122.2]}
-        data = {"gps": {"lat": 37.1, "lon": -122.2, "satellites": [sat]}}
+    def test_public_position_is_a_coarse_grid_point(self):
+        self.assertEqual(cd.public_position(37.1, -122.2), [35, -120])
+        self.assertEqual(cd.public_position(37.6, -122.6), [40, -125])
+        self.assertEqual(cd.public_position(-33.9, 151.2), [-35, 150])
+        self.assertEqual(cd.public_position(89.0, 179.0), [90, -180])
+        self.assertIsNone(cd.public_position(None, None))
+        # Everywhere in a cell gives the same point: it says nothing finer.
+        self.assertEqual(cd.public_position(33.0, -118.0), cd.public_position(37.4, -122.4))
+
+    def test_redact_places_satellites_from_the_rounded_position(self):
+        # A satellite's true ground point and its direction together give the
+        # antenna's position by trigonometry, so public viewers get the point
+        # as seen from the rounded position instead.
+        sat = {"prn": 7, "gnss": "GPS", "el": 40, "az": 180,
+               "ground": cd.ground_point(37.1, -122.2, 180, 40, cd.ORBIT_RADIUS_KM["GPS"])}
+        low = {"prn": 9, "gnss": "GPS", "el": None, "az": None}
+        data = {"gps": {"lat": 37.1, "lon": -122.2, "satellites": [sat, low]}}
         out = cd.redact(data)
+        coarse = cd.ground_point(35, -120, 180, 40, cd.ORBIT_RADIUS_KM["GPS"])
+        self.assertEqual(out["gps"]["near"], [35, -120])
         self.assertEqual(out["gps"]["satellites"],
-                         [{"prn": 7, "gnss": "GPS", "el": 40, "az": 180}])
-        self.assertIn("ground", data["gps"]["satellites"][0])
+                         [{"prn": 7, "gnss": "GPS", "el": 40, "az": 180, "ground": coarse}, low])
+        self.assertNotEqual(coarse, sat["ground"])
+        self.assertEqual(data["gps"]["satellites"][0]["ground"], sat["ground"])
+        # What is sent is the same from anywhere in the grid cell.
+        moved = {"gps": {"lat": 33.4, "lon": -118.3, "satellites": [dict(
+            sat, ground=cd.ground_point(33.4, -118.3, 180, 40, cd.ORBIT_RADIUS_KM["GPS"]))]}}
+        self.assertEqual(cd.redact(moved)["gps"]["satellites"][0],
+                         out["gps"]["satellites"][0])
+        # With no position there is nothing to place them from.
+        lost = cd.redact({"gps": {"lat": None, "lon": None, "satellites": [sat]}})
+        self.assertIsNone(lost["gps"]["near"])
+        self.assertNotIn("ground", lost["gps"]["satellites"][0])
+
+    def test_trails_for_public_viewers_use_the_rounded_position(self):
+        sat = {"prn": 7, "gnss": "GPS", "el": 40, "az": 180, "ground": [-3.2, -122.2]}
         trails = cd.SkyTrails()
         trails.add([sat], now=1000)
-        self.assertEqual(trails.report(with_ground=False, now=1000)["trails"][0]["points"],
-                         [[1000, 40, 180]])
+        coarse = cd.ground_point(35, -120, 180, 40, cd.ORBIT_RADIUS_KM["GPS"])
         self.assertEqual(trails.report(now=1000)["trails"][0]["points"],
                          [[1000, 40, 180, -3.2, -122.2]])
+        self.assertEqual(trails.report(now=1000, seen_from=[35, -120])["trails"][0]["points"],
+                         [[1000, 40, 180, *coarse]])
+        self.assertEqual(trails.report(with_ground=False, now=1000)["trails"][0]["points"],
+                         [[1000, 40, 180]])
+        self.assertEqual(trails.replay()["satellites"][0]["points"],
+                         [[1000, 40, 180, 0, 0, -3.2, -122.2]])
+        self.assertEqual(trails.replay(seen_from=[35, -120])["satellites"][0]["points"],
+                         [[1000, 40, 180, 0, 0, *coarse]])
         self.assertEqual(trails.replay(with_ground=False)["satellites"][0]["points"],
                          [[1000, 40, 180, 0, 0]])
 
@@ -1372,6 +1406,19 @@ class HttpTests(unittest.TestCase):
         (trail,) = json.loads(body)["trails"]
         self.assertEqual((trail["prn"], trail["points"][0][1:]), (7, [40, 180, -3.2, -122.2]))
         self.assertEqual(replay["satellites"][0]["points"][0][1:], [40, 180, 0, 0, -3.2, -122.2])
+        # A public viewer gets the points as seen from the rounded position,
+        # or none while the server has no position.
+        public = {"X-Real-IP": "198.51.100.9"}
+        self.snapshot["gps"] = {"lat": 37.1, "lon": -122.2}
+        coarse = cd.ground_point(35, -120, 180, 40, cd.ORBIT_RADIUS_KM["GPS"])
+        with mock.patch.object(cd, "TRAILS", trails):
+            seen = json.loads(self.get("/api/trails", public)[2])
+            replay = json.loads(self.get("/api/replay", public)[2])
+            self.snapshot["gps"] = {"lat": None, "lon": None}
+            lost = json.loads(self.get("/api/trails", public)[2])
+        self.assertEqual(seen["trails"][0]["points"][0][1:], [40, 180, *coarse])
+        self.assertEqual(replay["satellites"][0]["points"][0][1:], [40, 180, 0, 0, *coarse])
+        self.assertEqual(lost["trails"][0]["points"][0][1:], [40, 180])
         status, headers, body = self.get("/static/world.json")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/json")

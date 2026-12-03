@@ -625,6 +625,11 @@ test('replay: where satellites were, and their tails then', () => {
   assert.deepStrictEqual({ ...page.replaySpan(sats, 2000) }, { start: 100, end: 2000 });
   assert.deepStrictEqual({ ...page.replaySpan(sats, 100 + 3 * 86400) }, { start: 100 + 2 * 86400, end: 100 + 3 * 86400 });
   assert.deepStrictEqual({ ...page.replaySpan([], 2000) }, { start: 2000, end: 2000 });
+  // The label has no seconds: they would change its width at every step.
+  assert.strictEqual(page.hoursAndMinutes(7 * 3600 + 21 * 60 + 4), '7h 21m');
+  assert.strictEqual(page.hoursAndMinutes(3600), '1h 0m');
+  assert.strictEqual(page.hoursAndMinutes(59 * 60 + 20), '59m');
+  assert.strictEqual(page.hoursAndMinutes(-5), '0m');
 });
 
 test('time scales, GPS week rollover and the antenna score line', () => {

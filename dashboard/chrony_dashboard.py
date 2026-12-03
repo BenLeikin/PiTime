@@ -209,20 +209,46 @@ def mask_address(host):
     return str(network).rstrip(":") + "::x"
 
 
+# Public viewers see the satellites' ground points as they would be from the
+# antenna's position rounded to this many degrees (a few hundred kilometres).
+# The true points would give the antenna away to within a few kilometres: each
+# is a known distance and direction from it. The rounded position is a fixed
+# grid point, not noise that would average out over many readings.
+PUBLIC_GRID_DEG = 5
+
+
+def public_position(lat, lon):
+    """The antenna's position as public viewers may know it: [lat, lon] on a
+    grid of PUBLIC_GRID_DEG degrees, or None if there is no position."""
+    if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+        return None
+    grid = PUBLIC_GRID_DEG
+    return [max(-90, min(90, round(lat / grid) * grid)),
+            (round(lon / grid) * grid + 180) % 360 - 180]
+
+
 def redact(data):
     """A copy of a snapshot without what identifies the site or its clients:
-    client addresses are shortened, the server's own address and the antenna
-    position are left out. Sent to viewers who are not on a private network."""
+    client addresses are shortened, the server's own address is left out and
+    the antenna's position is given only as public_position() has it, with
+    the satellites' ground points worked out from there. Sent to viewers who
+    are not on a private network."""
     out = dict(data, redacted=True)
     out["clients"] = [dict(c, host=mask_address(c.get("host", "")))
                       for c in data.get("clients", [])]
     out["system"] = dict(data.get("system", {}), ip="—")
-    gps = dict(data.get("gps", {}), lat=None, lon=None)
-    # Where each satellite is over the Earth gives the antenna away to within
-    # a town or so, by simple trigonometry: leave that out too.
+    gps = data.get("gps", {})
+    near = public_position(gps.get("lat"), gps.get("lon"))
+    gps = dict(gps, lat=None, lon=None, near=near)
     if "satellites" in gps:
-        gps["satellites"] = [{k: v for k, v in sat.items() if k != "ground"}
-                             for sat in gps["satellites"]]
+        satellites = []
+        for sat in gps["satellites"]:
+            seen = {k: v for k, v in sat.items() if k != "ground"}
+            ground = ground_from(near, seen)
+            if ground:
+                seen["ground"] = ground
+            satellites.append(seen)
+        gps["satellites"] = satellites
     out["gps"] = gps
     return out
 
@@ -804,6 +830,16 @@ def ground_point(lat, lon, az, el, radius_km):
             round((math.degrees(lon_r) + 180) % 360 - 180, 1)]
 
 
+def ground_from(place, sat):
+    """A satellite's ground point as seen from `place` ([lat, lon]), from its
+    direction; None without a place or a direction above the horizon."""
+    el, az = sat.get("el"), sat.get("az")
+    if not place or el is None or az is None or el < 0:
+        return None
+    return ground_point(place[0], place[1], az, el,
+                        ORBIT_RADIUS_KM.get(sat.get("gnss"), ORBIT_RADIUS_KM["GPS"]))
+
+
 def get_gpsd_data():
     """Query gpsd directly over TCP. Works regardless of service user."""
     try:
@@ -849,10 +885,9 @@ def get_gpsd_data():
                         if tpv.get(k) is not None), None)
         if lat is not None and lon is not None:
             for sat in sat_list:
-                if sat["el"] is not None and sat["az"] is not None and sat["el"] >= 0:
-                    sat["ground"] = ground_point(
-                        lat, lon, sat["az"], sat["el"],
-                        ORBIT_RADIUS_KM.get(sat["gnss"], ORBIT_RADIUS_KM["GPS"]))
+                ground = ground_from([lat, lon], sat)
+                if ground:
+                    sat["ground"] = ground
 
         return {
             "available": True,
@@ -2117,31 +2152,44 @@ class SkyTrails:
                 if not points:
                     del self.trails[prn]
 
-    def report(self, with_ground=True, now=None):
-        """Each satellite's tail: [time, elevation, azimuth] and, for viewers
-        who may know where the antenna is, the ground point's lat and lon."""
+    @staticmethod
+    def _ground(trail, el, az, recorded, seen_from):
+        """A point's ground point as a list to append: the one recorded, or,
+        for public viewers, the one seen from `seen_from` (see redact)."""
+        if seen_from is None:
+            return recorded or []
+        return ground_from(seen_from, {"el": el, "az": az, "gnss": trail["gnss"]}) or []
+
+    def report(self, with_ground=True, now=None, seen_from=None):
+        """Each satellite's tail: [time, elevation, azimuth] and the ground
+        point's lat and lon: the recorded one, the one seen from `seen_from`
+        if that is given, or none without `with_ground`."""
         now = time.time() if now is None else now
         with self._lock:
             if not self._loaded:
                 self._load()
             out = []
             for prn, trail in self.trails.items():
-                points = [[t, el, az, *((ground or []) if with_ground else [])]
+                points = [[t, el, az, *(self._ground(trail, el, az, ground, seen_from)
+                                        if with_ground else [])]
                           for t, el, az, _ss, _used, ground in trail["points"]
                           if now - t <= self.TAIL_S]
                 if points:
                     out.append({"prn": prn, "gnss": trail["gnss"], "points": points})
             return {"spacing_s": self.SPACING_S, "trails": out}
 
-    def replay(self, with_ground=True):
+    def replay(self, with_ground=True, seen_from=None):
         """The whole day for the page's replay: every other point, each
-        [time, elevation, azimuth, signal, in the fix] and the ground point."""
+        [time, elevation, azimuth, signal, in the fix] and the ground point,
+        chosen as in report()."""
         with self._lock:
             if not self._loaded:
                 self._load()
             return {"keep_s": self.KEEP_S, "satellites": [
                 {"prn": prn, "gnss": trail["gnss"],
-                 "points": [[t, el, az, ss, used, *((ground or []) if with_ground else [])]
+                 "points": [[t, el, az, ss, used,
+                             *(self._ground(trail, el, az, ground, seen_from)
+                               if with_ground else [])]
                             for t, el, az, ss, used, ground in list(trail["points"])[::2]]}
                 for prn, trail in self.trails.items()]}
 
@@ -2391,6 +2439,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001 - counting visitors must never fail a request
             log.exception("could not record visitor")
 
+    def _ground_points(self):
+        """Which ground points this viewer's trails carry: the recorded ones
+        for a local viewer; for anyone else those seen from the antenna's
+        rounded position, or none while that is unknown."""
+        if viewer_is_local(self.client_address[0], self.headers):
+            return {}
+        try:
+            gps = STATUS_CACHE.get().get("gps", {})
+        except Exception:  # noqa: BLE001 - trails without ground points still draw
+            log.exception("could not build the status snapshot")
+            gps = {}
+        near = public_position(gps.get("lat"), gps.get("lon"))
+        return {"seen_from": near} if near else {"with_ground": False}
+
     def do_GET(self):
         """Route a request: API, page, asset, or 404."""
         url = urlsplit(self.path)
@@ -2426,11 +2488,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/skymap":
             self.send_json(SKYMAP.report())
         elif path == "/api/trails":
-            self.send_json(TRAILS.report(
-                with_ground=viewer_is_local(self.client_address[0], self.headers)))
+            self.send_json(TRAILS.report(**self._ground_points()))
         elif path == "/api/replay":
-            self.send_json(TRAILS.replay(
-                with_ground=viewer_is_local(self.client_address[0], self.headers)))
+            self.send_json(TRAILS.replay(**self._ground_points()))
         elif path == "/api/stability":
             try:
                 self.send_json(get_stability())

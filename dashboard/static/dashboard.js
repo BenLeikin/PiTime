@@ -153,8 +153,8 @@ let hoverPrn = null;         // the satellite pointed at, on the canvas or a bar
 let lastTrails = {};         // prn -> [[time, el, az, lat?, lon?], ...]
 let lastMarks = [];          // where the last drawing put each satellite
 let worldLand = null;        // coastlines for the world view, fetched when first shown
-let skyRedacted = false;     // public viewer: no ground positions
 let antenna = null;          // [lat, lon] when this viewer may know it
+let antennaNear = null;      // public viewer: the antenna's position, rounded to a few degrees
 
 // Setting canvas.width reallocates and clears the canvas, so do it only when
 // the size really changes, and keep the size for drawSky() to reuse.
@@ -502,11 +502,6 @@ function drawWorldBackdrop(frame, colours, sun, when) {
   const { cx, cy, r } = frame;
   ctx.fillStyle = colours.muted;
   ctx.font = `11px ${CANVAS_FONT}`;
-  if (skyRedacted) {
-    ctx.fillText('Hidden for public viewers:', cx, cy - 8);
-    ctx.fillText('the globe would show where the antenna is.', cx, cy + 8);
-    return;
-  }
   buildLandGrid();
   ctx.drawImage(globePicture(frame, colours, sun, when), cx - r, cy - r, 2 * r, 2 * r);
 
@@ -570,10 +565,11 @@ function drawSky() {
   if (frame.view === 'sky') drawSkyBackdrop(frame, colours);
   else if (frame.view === 'horizon') drawHorizonBackdrop(frame, colours);
   else {
-    // The globe is seen from above the antenna or, failing that, from above
-    // the middle of the satellites' ground points.
+    // The globe is seen from above the antenna (for public viewers, from
+    // above its rounded position) or, failing that, from above the middle of
+    // the satellites' ground points.
     const grounds = (replaying ? replaySats : satsAnimated).map(sat => sat.ground).filter(Boolean);
-    frame.centre = antenna || (grounds.length
+    frame.centre = antenna || antennaNear || (grounds.length
       ? [grounds.reduce((a, g) => a + g[0], 0) / grounds.length, grounds[0][1]] : [0, 0]);
     drawWorldBackdrop(frame, colours, sun, newest);
   }
@@ -1233,8 +1229,8 @@ function render(d) {
   document.getElementById('status-issues').textContent = health.issues.join(' \u00b7 ');
 
   if (gps.satellites) {
-    skyRedacted = !!d.redacted;
     antenna = typeof gps.lat === 'number' && typeof gps.lon === 'number' ? [gps.lat, gps.lon] : null;
+    antennaNear = Array.isArray(gps.near) ? gps.near : null;
     updateSats(gps.satellites);
     // While the last day is being replayed, the bars and legend show that moment.
     if (replayTime == null) {
@@ -2521,6 +2517,24 @@ function replayTail(points, t) {
     .map(pt => [pt[0], pt[1], pt[2], ...(pt.length >= 7 ? [pt[5], pt[6]] : [])]);
 }
 
+// A replay step is four minutes: seconds would only make the label flicker.
+function hoursAndMinutes(seconds) {
+  const minutes = Math.max(0, Math.round(seconds / 60));
+  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+// The legend lists the satellite systems in view, so during a replay it
+// gains and loses a line, and the picture above it would resize each time.
+// While replaying it keeps the greatest height it has needed.
+let legendHeld = 0;
+function holdLegendHeight(hold) {
+  const legend = document.getElementById('sky-legend');
+  if (!legend || !legend.style) return;
+  legend.style.minHeight = '';
+  legendHeld = hold ? Math.max(legendHeld, legend.offsetHeight || 0) : 0;
+  if (legendHeld) legend.style.minHeight = legendHeld + 'px';
+}
+
 function showReplay(position) {
   const slider = document.getElementById('replay-slider');
   const now = serverNow().getTime() / 1000;
@@ -2530,10 +2544,12 @@ function showReplay(position) {
   const live = position >= REPLAY_STEPS || !replay || recorded < 240;
   replayTime = live ? null : span.start + position / REPLAY_STEPS * recorded;
   if (slider) slider.value = live ? REPLAY_STEPS : position;
-  document.getElementById('replay-live').hidden = replayTime == null;
+  // Kept in the row while unused, so the slider is the same length either way.
+  document.getElementById('replay-live').classList.toggle('unused', replayTime == null);
   if (replayTime == null) {
     setText('replay-label', replay && recorded < 240 ? 'now (nothing recorded to replay yet)'
-      : replay ? `now \u00b7 ${formatDuration(recorded)} recorded` : 'now');
+      : replay ? `now \u00b7 ${hoursAndMinutes(recorded)} recorded` : 'now');
+    holdLegendHeight(false);
     if (lastStatus && lastStatus.gps && lastStatus.gps.satellites) {
       renderSatBars(lastStatus.gps.satellites);
       renderSkyLegend(lastStatus.gps.satellites);
@@ -2542,9 +2558,10 @@ function showReplay(position) {
     replaySats = replaySatsAt(replay, replayTime);
     replayTrails = {};
     for (const s of replay) replayTrails[String(s.prn)] = replayTail(s.points, replayTime);
-    setText('replay-label', `${timeLabel(replayTime, 86400)} · ${formatDuration(now - replayTime)} ago`);
+    setText('replay-label', `${timeLabel(replayTime, 86400)} · ${hoursAndMinutes(now - replayTime)} ago`);
     renderSatBars(replaySats);
     renderSkyLegend(replaySats);
+    holdLegendHeight(true);
   }
   skyDirty = true;
 }
@@ -2909,7 +2926,7 @@ const GLOSSARY = {
   'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
   // GPS
-  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: a globe seen from above the antenna, with the point each satellite is over and the day and night sides. Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
+  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: a globe seen from above the antenna, with the point each satellite is over and the day and night sides (for public viewers the antenna is not marked and the points are placed to within a few hundred kilometres, so they do not give its position away). Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
   'Signal strength': 'Signal strength of each satellite in dB-Hz, labelled with its number. Above about 35 is good, around 25 is marginal, below 20 is usually too weak to use. Green bars are satellites in the fix.',
   'Sky visibility (last weeks)': 'The colours behind the Sky and Horizon views: where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 
@@ -2925,7 +2942,7 @@ const GLOSSARY = {
   'Best SNR (dB-Hz)': 'Signal-to-noise ratio of the strongest satellite signal. Higher is better. Green from 35 dB-Hz, yellow from 25, red below.',
   'HDOP': 'Horizontal Dilution of Precision. A geometric quality factor for the horizontal position fix. Lower is better. Green up to 2, yellow up to 5, red above.',
   'PDOP': 'Position Dilution of Precision. Combines horizontal and vertical geometry. Lower means the satellites are well-distributed for an accurate 3D fix. Green up to 3, yellow up to 6, red above.',
-  'Position': 'Where the antenna is, as the GPS works it out (latitude, longitude). Shown only to viewers on the local network, so the public page does not give away where the server is.',
+  'Position': 'Where the antenna is, as the GPS works it out (latitude, longitude). Shown only to viewers on the local network, so the public page gives away no more than the part of the world the server is in.',
   'Altitude': 'Height above mean sea level as the GPS reports it. Less accurate than the horizontal position because of the satellites\' geometry.',
   'Fix held for': 'How long the receiver has held a fix without a break, as tracked by this dashboard (checked every 10 seconds). A leading ">" means the fix was already there when the dashboard started, so the true figure is longer.',
 
