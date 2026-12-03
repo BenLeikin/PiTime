@@ -278,20 +278,6 @@ header {
   .header-meta dt { text-align: left; }
 }
 
-#refresh-bar {
-  height: 2px;
-  background: var(--border);
-  border-radius: 1px;
-  margin-bottom: 1rem;
-  overflow: hidden;
-}
-#refresh-progress {
-  height: 100%;
-  background: var(--accent);
-  width: 0%;
-  transition: width linear;
-}
-
 /* =====================================================================
    Explanations: hover or tap a label marked "?"
    ===================================================================== */
@@ -783,7 +769,6 @@ body.display-mode .display-exit {
 body.display-mode header .brand-mark,
 body.display-mode header .header-text,
 body.display-mode header .header-meta,
-body.display-mode #refresh-bar,
 body.display-mode main > section:not(:first-of-type),
 body.display-mode main > details,
 body.display-mode .fun-fact,

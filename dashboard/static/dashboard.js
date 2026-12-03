@@ -2860,16 +2860,6 @@ if (DISPLAY_MODE) {
   });
 }
 
-let prog = document.getElementById('refresh-progress');
-function startProgress() {
-  prog.style.transition = 'none';
-  prog.style.width = '0%';
-  requestAnimationFrame(() => {
-    prog.style.transition = `width ${REFRESH_S}s linear`;
-    prog.style.width = '100%';
-  });
-}
-
 // ============================================================================
 // Tooltip system: definitions for every labeled metric on the dashboard.
 // Add or edit entries here, then attachTooltips() picks them up automatically.
@@ -3119,7 +3109,6 @@ async function fetchData() {
     clearTimeout(timer);
     fetching = false;
   }
-  startProgress();
 }
 
 updateWorldClock();
