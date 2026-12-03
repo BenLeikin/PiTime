@@ -442,25 +442,145 @@ function buildLandGrid() {
   for (let i = 0; i < landGrid.length; i++) landGrid[i] = pixels[i * 4 + 3] > 127 ? 1 : 0;
 }
 
+// The Earth by day and by night: two maps (longitude across, latitude down)
+// made by tools/make_globe_pictures.py, fetched when the World view is first
+// shown. Until both have arrived the globe is drawn from the coastlines.
+let earth = null;            // { day, night }, each { data, w, h }
+function loadEarth() {
+  const urls = canvas.dataset ? [canvas.dataset.earthDay, canvas.dataset.earthNight] : [];
+  if (typeof Image === 'undefined' || !urls[0] || !urls[1]) return;
+  const read = url => new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      const flat = document.createElement('canvas');
+      flat.width = image.naturalWidth;
+      flat.height = image.naturalHeight;
+      const g = flat.getContext('2d', { willReadFrequently: true });
+      g.drawImage(image, 0, 0);
+      resolve({ data: g.getImageData(0, 0, flat.width, flat.height).data, w: flat.width, h: flat.height });
+    };
+    image.onerror = () => reject(new Error('could not load ' + url));
+    image.src = url;
+  });
+  Promise.all(urls.map(read))
+    .then(([day, night]) => { earth = { day, night }; skyDirty = true; })
+    .catch(e => console.error(e));
+}
+
+// How much of the day picture shows where the sun is `sine` high (the sine of
+// its height above the horizon): all of it from 6 degrees up, none from 6
+// degrees below, and a smooth change through the twilight between.
+function dayShare(sine) {
+  const t = Math.max(0, Math.min(1, (sine + 0.1) / 0.2));
+  return t * t * (3 - 2 * t);
+}
+
+// Where a place is in a map's pixels: the index of its red value.
+function mapIndex(map, lat, lon) {
+  const column = Math.min(map.w - 1, Math.max(0, Math.floor((lon + 180) / 360 * map.w)));
+  const row = Math.min(map.h - 1, Math.max(0, Math.floor((90 - lat) / 180 * map.h)));
+  return (row * map.w + column) * 4;
+}
+
+// Which pixel of each map shows at each point of the globe's face (-1 off the
+// globe). Finding them is the slow part of painting it, and they change only
+// with the view, not with the time: kept while the view stays the same.
+let globeLookup = { key: '', day: null, night: null };
+function globeIndices(centre, size) {
+  const key = [centre[0].toFixed(1), centre[1].toFixed(1), size, earth.day.w, earth.night.w].join('|');
+  if (globeLookup.key === key) return globeLookup;
+  const day = new Int32Array(size * size).fill(-1);
+  const night = new Int32Array(size * size);
+  for (let py = 0; py < size; py++) {
+    const y = 1 - (py + 0.5) / size * 2;
+    for (let px = 0; px < size; px++) {
+      const place = globePlace(centre, (px + 0.5) / size * 2 - 1, y);
+      if (!place) continue;
+      day[py * size + px] = mapIndex(earth.day, place[0], place[1]);
+      night[py * size + px] = mapIndex(earth.night, place[0], place[1]);
+    }
+  }
+  globeLookup = { key, day, night };
+  return globeLookup;
+}
+
+// The direction of the sun (overhead at `sun`) along the view's own axes, for
+// a globe seen from above `centre`: to the right, up the picture, and out
+// towards the viewer. A point of the globe's face at (x, y) is sqrt(1 - x² -
+// y²) out, so the sine of the sun's height there is the two multiplied out.
+function sunInView(centre, sun) {
+  const rad = Math.PI / 180;
+  const p0 = centre[0] * rad;
+  const ps = sun[0] * rad;
+  const dl = (sun[1] - centre[1]) * rad;
+  return [Math.cos(ps) * Math.sin(dl),
+          Math.cos(p0) * Math.sin(ps) - Math.sin(p0) * Math.cos(ps) * Math.cos(dl),
+          Math.sin(p0) * Math.sin(ps) + Math.cos(p0) * Math.cos(ps) * Math.cos(dl)];
+}
+
+// Paint the globe's face from the pictures into `pixels` (size by size, four
+// values a point): day where the sun is up, the lights where it is not.
+function paintEarth(pixels, size, centre, sun) {
+  const lookup = globeIndices(centre, size);
+  const [sx, sy, sz] = sunInView(centre, sun);
+  const day = earth.day.data;
+  const night = earth.night.data;
+  for (let py = 0; py < size; py++) {
+    const y = 1 - (py + 0.5) / size * 2;
+    for (let px = 0; px < size; px++) {
+      const k = py * size + px;
+      const d = lookup.day[k];
+      if (d < 0) continue;
+      const n = lookup.night[k];
+      const x = (px + 0.5) / size * 2 - 1;
+      const sunSine = x * sx + y * sy + Math.sqrt(Math.max(0, 1 - x * x - y * y)) * sz;
+      // Day, a little brighter the higher the sun. At night the lights are
+      // brought up so that towns show at this size: they are the warm
+      // points (more red than blue) in a picture that is otherwise blue.
+      const share = dayShare(sunSine);
+      const lit = share * (0.78 + 0.22 * Math.max(0, sunSine));
+      const dark = (1 - share) * (1.1 + Math.max(0, night[n] - night[n + 2]) / 40);
+      const i = k * 4;
+      pixels[i] = day[d] * lit + night[n] * dark;
+      pixels[i + 1] = day[d + 1] * lit + night[n + 1] * dark;
+      pixels[i + 2] = day[d + 2] * lit + night[n + 2] * dark;
+      pixels[i + 3] = 255;
+    }
+  }
+}
+
+// The colours of what is drawn over the pictures, whatever the page's theme:
+// the pictures are dark, so these are the dark theme's.
+const ON_EARTH = { text: '#ffffff', muted: '#c5ccd6', ok: '#4cd964', warn: '#ffc83d', accent: '#8ec5ff',
+                   surface: '#0b0e13', grid: 'rgba(255, 255, 255, 0.16)', edge: 'rgba(255, 255, 255, 0.4)',
+                   halo: 'rgba(0, 0, 0, 0.7)' };
+
 // "#rrggbb" as [r, g, b]; mid grey for anything else.
 function hexRgb(colour) {
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(colour).trim());
   return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [128, 128, 128];
 }
 
-// The globe's face: land, and the night side darkened. Painted point by
-// point into a small picture that is kept until the view, the theme or the
-// time (to ten minutes) changes.
+// The globe's face: the Earth by day, and its lights where it is night; or,
+// before those pictures arrive, the land's outline with the night side
+// darkened. Painted point by point into a small picture that is kept until
+// the view, the theme or the time (to ten minutes) changes.
 let globeFace = { key: '', picture: null };
 function globePicture(frame, colours, sun, when) {
   const size = Math.max(2, Math.min(720, Math.round(frame.r * 2 * Math.min(window.devicePixelRatio || 1, 2))));
-  const key = [frame.centre.map(v => v.toFixed(1)), size, colours.muted, Math.floor(when / 600), !!landGrid].join('|');
+  const key = [frame.centre.map(v => v.toFixed(1)), size, colours.muted, Math.floor(when / 600), !!landGrid, !!earth].join('|');
   if (globeFace.key === key) return globeFace.picture;
   const picture = document.createElement('canvas');
   picture.width = size;
   picture.height = size;
   const g = picture.getContext('2d');
   const image = g.createImageData(size, size);
+  if (earth) {
+    paintEarth(image.data, size, frame.centre, sun);
+    g.putImageData(image, 0, 0);
+    globeFace = { key, picture };
+    return picture;
+  }
   const land = hexRgb(colours.muted);
   const rad = Math.PI / 180;
   // The sun's direction as a point on the unit sphere, to tell day from night.
@@ -528,7 +648,7 @@ function drawWorldBackdrop(frame, colours, sun, when) {
     trace(Array.from({ length: 121 }, (_, i) => at(lat, -180 + i * 3)));
   }
   ctx.stroke();
-  ctx.strokeStyle = colours.muted;
+  ctx.strokeStyle = colours.edge;
   ctx.beginPath();
   ctx.arc(cx, cy, r, 0, 2 * Math.PI);
   ctx.stroke();
@@ -548,7 +668,8 @@ function drawWorldBackdrop(frame, colours, sun, when) {
 }
 
 function drawSky() {
-  const colours = palette();
+  // Over the pictures of the Earth the marks keep one set of colours.
+  const colours = skyView === 'world' && earth ? { ...palette(), ...ON_EARTH } : palette();
   const w = canvasW;
   const h = canvasH;
   ctx.clearRect(0, 0, w, h);
@@ -648,6 +769,13 @@ function drawSky() {
   for (const m of marks) {
     const at = places[m.id];
     if (!at) continue;
+    if (colours.halo) {
+      // Readable over land, sea, ice and night alike.
+      ctx.strokeStyle = colours.halo;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(m.text, at.x, at.y);
+    }
     ctx.fillStyle = m.sat.used || m.id === hoverPrn ? colours.text : colours.muted;
     ctx.fillText(m.text, at.x, at.y);
   }
@@ -828,6 +956,7 @@ function setSkyView(view) {
   if (row) row.hidden = skyView === 'world';
   if (skyView === 'world' && worldLand === null) {
     worldLand = [];
+    loadEarth();
     fetch('/static/world.json')
       .then(res => (res.ok ? res.json() : { land: [] }))
       .then(data => { worldLand = data.land || []; landGrid = null; skyDirty = true; })
@@ -1615,6 +1744,9 @@ function palette() {
     series1: v('--series-1', '#2a78d6'), series2: v('--series-2', '#eb6834'), series3: v('--series-3', '#1baf7a'),
     text: v('--text', '#24292f'), muted: v('--muted', '#5b6573'), grid: v('--grid', 'rgba(91,101,115,0.22)'),
     surface: v('--surface', '#ffffff'),
+    // The globe's outline, and what goes round its labels: over the pictures
+    // of the Earth these differ (see ON_EARTH).
+    edge: v('--muted', '#5b6573'), halo: null,
   };
 }
 
@@ -2987,7 +3119,7 @@ const GLOSSARY = {
   'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
   // GPS
-  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: a globe seen from above the antenna, with the point each satellite is over and the day and night sides (for public viewers the antenna is not marked and the points are placed to within a few hundred kilometres, so they do not give its position away). Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out and see which spacecraft it is and when it was launched. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
+  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: the Earth seen from above the antenna, with the point each satellite is over, daylight where it is day and city lights where it is night (for public viewers the antenna is not marked and the points are placed to within a few hundred kilometres, so they do not give its position away). Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out and see which spacecraft it is and when it was launched. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
   'Signal strength': 'Signal strength of each satellite in dB-Hz, labelled with its number. Above about 35 is good, around 25 is marginal, below 20 is usually too weak to use. Green bars are satellites in the fix.',
   'Sky visibility (last weeks)': 'The colours behind the Sky and Horizon views: where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 

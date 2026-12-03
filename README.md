@@ -130,7 +130,7 @@ Everything specific to one site (who may use the server, the NTS host name, the 
 | Path | Installed to | Purpose |
 |---|---|---|
 | `dashboard/chrony_dashboard.py` | `/opt/chrony-dashboard/` | Dashboard server and data collectors |
-| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js`, `theme.js`, `world.json` (coastlines for the satellites' World view) and `satellites.json` (which spacecraft has which satellite number). It uses the viewer's system fonts |
+| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js`, `theme.js`, `world.json`, `earth-day.jpg` and `earth-night.jpg` (the coastlines and the pictures of the Earth behind the satellites' World view) and `satellites.json` (which spacecraft has which satellite number). It uses the viewer's system fonts |
 | `systemd/chrony-webpage.service` | `/etc/systemd/system/` | Dashboard service (runs as `_chrony`, sandboxed) |
 | `site/etc/default/chrony-dashboard` | `/etc/default/` | **Site setting:** dashboard options (reverse proxy address, time zone) |
 | `site/etc/chrony/conf.d/site.conf` | `/etc/chrony/conf.d/` | **Site setting:** who may use the server, NTS certificate and host name |
@@ -462,7 +462,13 @@ The dashboard exists because every existing chrony monitoring tool is either ugl
 [MIT](LICENSE). The dashboard page uses the viewer's own system fonts and loads
 nothing from other sites. The coastlines in `dashboard/static/world.json` are made
 from [Natural Earth](https://www.naturalearthdata.com/) 1:110m land data, which is
-in the public domain, by `tools/make_world_outline.py`. The satellite names and
+in the public domain, by `tools/make_world_outline.py`. The pictures of the
+Earth behind the World view, `earth-day.jpg` and `earth-night.jpg`, are NASA's
+[Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry)
+(NASA Earth Observatory) and
+[Earth at Night 2016](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps)
+(NASA Earth Observatory, Goddard Space Flight Center), shrunk by
+`tools/make_globe_pictures.py`. The satellite names and
 launch dates in `dashboard/static/satellites.json` are from
 [CelesTrak](https://celestrak.org/)'s satellite catalogue, by
 `tools/make_satellite_table.py`.

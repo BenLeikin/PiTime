@@ -112,14 +112,17 @@
             </div>
           </div>
           <div class="sky-box">
-            <canvas id="skyview-canvas" role="img" aria-label="The satellites the GPS receiver sees"></canvas>
+            <canvas id="skyview-canvas" role="img" aria-label="The satellites the GPS receiver sees"
+                    data-earth-day="/static/earth-day.jpg?v={earth_day_version}" data-earth-night="/static/earth-night.jpg?v={earth_night_version}"></canvas>
             <div class="chart-tip" id="sky-tip"></div>
           </div>
           <div class="sky-replay">
             <button type="button" id="replay-play" aria-label="Play the last day">&#9654;</button>
             <input type="range" id="replay-slider" min="0" max="360" value="360" step="1" aria-label="Replay the last day">
-            <span id="replay-label">now</span>
-            <button type="button" id="replay-live" class="unused">Back to now</button>
+            <span class="replay-when">
+              <span id="replay-label">now</span>
+              <button type="button" id="replay-live" class="unused">Back to now</button>
+            </span>
           </div>
           <div class="sky-legend" id="sky-legend"></div>
           <div class="sky-legend" id="skymap-legend-row">

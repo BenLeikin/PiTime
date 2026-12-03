@@ -477,7 +477,9 @@ header {
 }
 .sky-replay button:hover, .use-row button:hover { color: var(--heading); border-color: var(--accent); }
 #replay-play { min-width: 2.2rem; }   /* the play and stop signs differ in width */
-#replay-label { min-width: 12em; margin-left: auto; text-align: right; white-space: nowrap; }
+/* The moment shown and the way back stay together, to the right. */
+.replay-when { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; }
+#replay-label { min-width: 12em; text-align: right; white-space: nowrap; }
 /* Kept in the row while unused, so the row is the same either way. */
 #replay-live.unused { visibility: hidden; }
 

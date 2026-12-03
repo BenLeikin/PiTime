@@ -2329,6 +2329,10 @@ STATIC_FILES = {
     # Which spacecraft is behind each satellite number, fetched when one is
     # pointed at. Made by tools/make_satellite_table.py.
     "/static/satellites.json": ("satellites.json", "application/json"),
+    # The Earth by day and by night, behind the World view. Made from NASA's
+    # maps by tools/make_globe_pictures.py; fetched when that view is opened.
+    "/static/earth-day.jpg": ("earth-day.jpg", "image/jpeg"),
+    "/static/earth-night.jpg": ("earth-night.jpg", "image/jpeg"),
     # The icon search engines and bookmarks show. An open tab swaps it for a
     # dot in the status colour.
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),
@@ -2372,8 +2376,9 @@ def load_page(hostname=None, tz=None, static_dir=STATIC_DIR, site_name=None):
         # The version goes in the page's links, so a changed file gets a new
         # URL and browsers can cache each version indefinitely.
         version = hashlib.sha256(body).hexdigest()[:12]
-        ASSETS[url] = {"body": body, "gzip": gzip.compress(body, 9),
-                       "type": content_type, "version": version}
+        # A JPEG is compressed already: gzip would only cost time.
+        ASSETS[url] = {"body": body, "type": content_type, "version": version,
+                       "gzip": None if content_type == "image/jpeg" else gzip.compress(body, 9)}
         versions[filename] = version
     with open(os.path.join(static_dir, "index.html"), encoding="utf-8") as f:
         html = f.read()
@@ -2388,7 +2393,9 @@ def load_page(hostname=None, tz=None, static_dir=STATIC_DIR, site_name=None):
             .replace("{version}", __version__)
             .replace("{css_version}", versions["dashboard.css"])
             .replace("{js_version}", versions["dashboard.js"])
-            .replace("{theme_version}", versions["theme.js"]))
+            .replace("{theme_version}", versions["theme.js"])
+            .replace("{earth_day_version}", versions["earth-day.jpg"])
+            .replace("{earth_night_version}", versions["earth-night.jpg"]))
     body = html.encode()
     PAGE.update(body=body, gzip=gzip.compress(body, 9))
 
@@ -2430,7 +2437,7 @@ class Handler(BaseHTTPRequestHandler):
     def _send_compressible(self, item, content_type, cache):
         extra = {"Vary": "Accept-Encoding"}
         body = item["body"]
-        if "gzip" in self.headers.get("Accept-Encoding", ""):
+        if item["gzip"] is not None and "gzip" in self.headers.get("Accept-Encoding", ""):
             body = item["gzip"]
             extra["Content-Encoding"] = "gzip"
         self._send(200, body, content_type, cache=cache, extra=extra)

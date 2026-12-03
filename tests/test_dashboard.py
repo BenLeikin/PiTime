@@ -1427,6 +1427,19 @@ class HttpTests(unittest.TestCase):
         self.assertEqual((status, headers["Content-Type"]), (200, "application/json"))
         self.assertIn("GPS", json.loads(body)["satellites"])
 
+    def test_pictures_of_the_earth_are_served_as_they_are(self):
+        # JPEGs are compressed already: not gzipped, and cacheable for good
+        # under the versioned address the page gives the globe.
+        page = self.get("/")[2].decode()
+        for name in ("earth-day.jpg", "earth-night.jpg"):
+            (address,) = re.findall(rf'"(/static/{name}\?v=[0-9a-f]{{12}})"', page)
+            status, headers, body = self.get(address, {"Accept-Encoding": "gzip"})
+            self.assertEqual((status, headers["Content-Type"]), (200, "image/jpeg"))
+            self.assertNotIn("Content-Encoding", headers)
+            self.assertEqual(body[:3], b"\xff\xd8\xff")
+            self.assertIn("immutable", headers["Cache-Control"])
+            self.assertLess(len(body), 400_000)
+
     def test_page_needs_no_fonts_from_anywhere(self):
         # System fonts only: nothing to fetch from this server or another.
         self.assertEqual(self.get("/static/fonts/space-mono-400-latin.woff2")[0], 404)

@@ -613,6 +613,36 @@ test('satellite names: the spacecraft behind a number', () => {
     'GPS 1\nGPS III-7 \u201cSally Ride\u201d\nlaunched Dec 2024 \u00b7 1 year ago\nused in the fix \u00b7 40 dB-Hz\n34\u00b0 up \u00b7 bearing 211\u00b0');
 });
 
+test('globe from the pictures: day, twilight, night', () => {
+  const { page } = loadPage();
+  // All day from 6 degrees up, all night from 6 degrees below, even between.
+  assert.strictEqual(page.dayShare(0.5), 1);
+  assert.strictEqual(page.dayShare(0.1), 1);
+  assert.strictEqual(page.dayShare(-0.1), 0);
+  assert.strictEqual(page.dayShare(-0.7), 0);
+  assert.strictEqual(page.dayShare(0), 0.5);
+  assert.ok(page.dayShare(0.05) > 0.5 && page.dayShare(0.05) < 1);
+
+  // A map's pixel for a place: longitude across from 180 W, latitude down from the north pole.
+  const map = { w: 360, h: 180 };
+  assert.strictEqual(page.mapIndex(map, 89.5, -179.5), 0);
+  assert.strictEqual(page.mapIndex(map, 89.5, -178.5), 4);
+  assert.strictEqual(page.mapIndex(map, 0.5, 0.5), (89 * 360 + 180) * 4);
+  assert.strictEqual(page.mapIndex(map, -90, 180), (179 * 360 + 359) * 4);   // the last pixel, not past it
+
+  // The sun's height worked out along the view's axes is the same as from each place's latitude and longitude.
+  const rad = Math.PI / 180;
+  for (const [centre, sun] of [[[35, -120], [-22, 40]], [[-60, 10], [23, -170]], [[0, 0], [0, 90]]]) {
+    const [sx, sy, sz] = page.sunInView(centre, sun);
+    for (const [x, y] of [[0, 0], [0.5, 0.3], [-0.7, 0.6], [0.1, -0.95]]) {
+      const [lat, lon] = page.globePlace(centre, x, y);
+      const direct = Math.sin(lat * rad) * Math.sin(sun[0] * rad)
+        + Math.cos(lat * rad) * Math.cos(sun[0] * rad) * Math.cos((lon - sun[1]) * rad);
+      assert.ok(Math.abs(x * sx + y * sy + Math.sqrt(1 - x * x - y * y) * sz - direct) < 1e-9);
+    }
+  }
+});
+
 test('sun: overhead point and direction from the antenna', () => {
   const { page } = loadPage();
   // The March equinox of 2026 (20 March, 14:46 UTC): the sun is over the equator.

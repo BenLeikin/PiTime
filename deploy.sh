@@ -92,6 +92,8 @@ remote_diff() {
       dashboard/static/theme.js:/opt/chrony-dashboard/static/theme.js \
       dashboard/static/world.json:/opt/chrony-dashboard/static/world.json \
       dashboard/static/satellites.json:/opt/chrony-dashboard/static/satellites.json \
+      dashboard/static/earth-day.jpg:/opt/chrony-dashboard/static/earth-day.jpg \
+      dashboard/static/earth-night.jpg:/opt/chrony-dashboard/static/earth-night.jpg \
       systemd/chrony-webpage.service:/etc/systemd/system/chrony-webpage.service \
       site/etc/default/chrony-dashboard:/etc/default/chrony-dashboard \
       $1; do
