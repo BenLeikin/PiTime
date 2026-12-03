@@ -66,6 +66,17 @@ fi
 
 python3 -m py_compile dashboard/chrony_dashboard.py
 
+# The satellite names go out of date as numbers are handed to new spacecraft:
+# say so when the table has not been checked against the lists for a while.
+python3 - <<'PY' || true
+import datetime, json
+checked = json.load(open("dashboard/static/satellites.json")).get("checked", "")
+age = (datetime.date.today() - datetime.date.fromisoformat(checked)).days
+if age > 90:
+    print(f"note: the satellite names were last checked {age} days ago ({checked}).\n"
+          "      tools/make_satellite_table.py --check says whether they have changed.")
+PY
+
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 "$PI_HOST")
 
 log "Uploading $REV to $PI_HOST:~/$STAGE"
@@ -80,6 +91,7 @@ remote_diff() {
       dashboard/static/dashboard.js:/opt/chrony-dashboard/static/dashboard.js \
       dashboard/static/theme.js:/opt/chrony-dashboard/static/theme.js \
       dashboard/static/world.json:/opt/chrony-dashboard/static/world.json \
+      dashboard/static/satellites.json:/opt/chrony-dashboard/static/satellites.json \
       systemd/chrony-webpage.service:/etc/systemd/system/chrony-webpage.service \
       site/etc/default/chrony-dashboard:/etc/default/chrony-dashboard \
       $1; do

@@ -36,3 +36,15 @@ checks:
     - CHECK_STRICT=1 tools/check.sh python shell
     # ...but node is optional on the runner.
     - tools/check.sh js
+
+# Not on pushes: only in a scheduled pipeline (Build > Pipeline schedules in
+# GitLab; monthly is plenty). Fails, and so sends GitLab's usual mail, when a
+# satellite number has been handed to another spacecraft since
+# dashboard/static/satellites.json was made. Needs the runner to reach
+# celestrak.org.
+satellite-names:
+  stage: check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  script:
+    - tools/make_satellite_table.py --check

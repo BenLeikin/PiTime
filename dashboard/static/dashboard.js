@@ -654,10 +654,69 @@ function drawSky() {
   showSkyTip(picked);
 }
 
+// ============================================================================
+// Which spacecraft is behind a satellite number: /static/satellites.json,
+// made by tools/make_satellite_table.py and fetched when a satellite is first
+// pointed at. The numbers are handed on when a spacecraft is retired, so the
+// table carries the date it was last checked.
+// ============================================================================
+let satelliteTable = null;   // null: not asked for yet; {}: asked for, or not to be had
+
+function loadSatelliteTable() {
+  if (satelliteTable !== null) return;
+  satelliteTable = {};
+  fetch('/static/satellites.json')
+    .then(res => (res.ok ? res.json() : {}))
+    .then(table => { satelliteTable = table || {}; skyDirty = true; })
+    .catch(e => console.error(e));
+}
+
+// A satellite's number in its own system, from the one gpsd gives it: gpsd
+// counts SBAS 120 and up as 33 and up, and moves the other systems into
+// ranges of their own (BeiDou 201 or 401 up, Galileo 301 up, GLONASS 65 up).
+function satelliteNumber(gnss, prn) {
+  if (gnss === 'SBAS') return prn < 65 ? prn + 87 : prn;
+  if (gnss === 'BeiDou') return prn > 400 ? prn - 400 : prn > 200 ? prn - 200 : prn;
+  if (gnss === 'Galileo') return prn > 300 ? prn - 300 : prn;
+  if (gnss === 'GLONASS') return prn > 64 ? prn - 64 : prn;
+  if (gnss === 'QZSS') return prn < 11 ? prn + 192 : prn;
+  return prn;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// "launched May 2017 · 9 years ago" from a date like 2017-05-18.
+function launchLine(launched, now) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(launched || '');
+  if (!m) return null;
+  const then = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  const months = Math.floor((now - then) / (30.44 * 86400e3));
+  const years = Math.floor((now - then) / (365.25 * 86400e3));
+  const ago = months < 1 ? 'this month' : months < 12 ? `${months} month${months === 1 ? '' : 's'} ago`
+    : `${years} year${years === 1 ? '' : 's'} ago`;
+  return `launched ${MONTHS[+m[2] - 1]} ${m[1]} · ${ago}`;
+}
+
+// The lines about the spacecraft a satellite is: its name and when it went
+// up. None for a system the table does not cover; a note for a number the
+// table does not have, which means a new spacecraft or a table out of date.
+function spacecraftLines(table, sat, now) {
+  const rows = table && table.satellites && table.satellites[sat.gnss];
+  if (!rows) return [];
+  const number = satelliteNumber(sat.gnss, sat.prn);
+  const row = rows[String(number)];
+  if (!row) return [`no name on record (names checked ${table.checked || 'at an unknown date'})`];
+  let name = row.called ? `${row.name} “${row.called}”` : row.name;
+  if (sat.gnss === 'SBAS') name += ` · ${row.service ? row.service + ' ' : 'number '}${number}`;
+  const launched = launchLine(row.launched, now);
+  return launched ? [name, launched] : [name];
+}
+
 // What is known about the picked satellite, beside it.
-function satDescription(sat) {
+function satDescription(sat, table = satelliteTable, now = Date.now()) {
   const ss = sat.ss || 0;
   const lines = [`${sat.gnss && sat.gnss !== 'other' ? sat.gnss + ' ' : 'Satellite '}${sat.prn}`,
+                 ...spacecraftLines(table, sat, now),
                  `${sat.used ? 'used in the fix' : 'not used'} · ${ss ? Math.round(ss) + ' dB-Hz' : 'no signal'}`];
   if (sat.el != null && sat.az != null) {
     lines.push(`${Math.round(sat.el)}° up · bearing ${Math.round(((sat.az % 360) + 360) % 360)}°`);
@@ -674,13 +733,15 @@ function showSkyTip(mark) {
   const right = mark.x > canvasW * 0.6;
   tip.style.left = right ? '' : `${mark.x + mark.r + 12}px`;
   tip.style.right = right ? `${canvasW - mark.x + mark.r + 12}px` : '';
-  tip.style.top = `${Math.max(4, Math.min(canvasH - 58, mark.y - 26))}px`;
+  const height = 14 + 18 * tip.textContent.split('\n').length;
+  tip.style.top = `${Math.max(4, Math.min(canvasH - height, mark.y - 26))}px`;
 }
 
 // Pick a satellite (or none): its mark, trail, number and bar stand out.
 function pickSat(prn) {
   const id = prn == null ? null : String(prn);
   if (id === hoverPrn) return;
+  if (id !== null) loadSatelliteTable();
   hoverPrn = id;
   skyDirty = true;
   document.querySelectorAll('#sat-bars .sat-bar').forEach(bar => {
@@ -2926,7 +2987,7 @@ const GLOSSARY = {
   'Your clock': 'How far your device\'s clock is from this server\'s, measured by your browser over the network: the server\'s time is read several times and the reading with the shortest round trip is kept. Differences under 20 ms are within what a browser can measure.',
 
   // GPS
-  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: a globe seen from above the antenna, with the point each satellite is over and the day and night sides (for public viewers the antenna is not marked and the points are placed to within a few hundred kilometres, so they do not give its position away). Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
+  'Satellites now': 'The satellites the receiver lists right now, three ways. Sky: the dome overhead, straight up in the centre and the horizon round the edge. Horizon: the same sky unrolled, compass direction across and height up. World: a globe seen from above the antenna, with the point each satellite is over and the day and night sides (for public viewers the antenna is not marked and the points are placed to within a few hundred kilometres, so they do not give its position away). Green marks are used in the fix, larger for a stronger signal; grey ones are only in view. The shape tells the satellite system. Each has a tail showing its last two hours. Point at a mark or a signal bar to pick one satellite out and see which spacecraft it is and when it was launched. The slider and play button under the picture replay what has been recorded, up to the last day; its right-hand end is now.',
   'Signal strength': 'Signal strength of each satellite in dB-Hz, labelled with its number. Above about 35 is good, around 25 is marginal, below 20 is usually too weak to use. Green bars are satellites in the fix.',
   'Sky visibility (last weeks)': 'The colours behind the Sky and Horizon views: where in the sky satellites are heard, built up over days: each minute every satellite the receiver lists is counted in a 10° patch of sky. Green: heard well. Amber: heard weakly. Red: satellites pass but are almost never heard, so something blocks the antenna\'s view. Grey: not enough passes yet. Older counts fade by half each week.',
 

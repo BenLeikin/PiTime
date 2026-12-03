@@ -1,0 +1,14 @@
+{
+ "about": "Names the catalogue does not carry, by NORAD catalogue number (which stays with a spacecraft for life, unlike its satellite number). Kept by hand; read by tools/make_satellite_table.py. The GPS III names are the ones the US Space Force gave them.",
+ "nicknames": {
+  "43873": "Vespucci",
+  "44506": "Magellan",
+  "45854": "Matthew Henson",
+  "46826": "Sacagawea",
+  "48859": "Neil Armstrong",
+  "55268": "Amelia Earhart",
+  "62339": "Sally Ride",
+  "64202": "Katherine Johnson",
+  "67588": "Ellison Onizuka"
+ }
+}

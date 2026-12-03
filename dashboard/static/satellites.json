@@ -1,0 +1,489 @@
+{
+ "source": "CelesTrak satellite catalogue (celestrak.org)",
+ "checked": "2026-12-03",
+ "satellites": {
+  "GPS": {
+   "1": {
+    "name": "GPS III-7",
+    "launched": "2024-12-17",
+    "catalogue": 62339,
+    "called": "Sally Ride"
+   },
+   "2": {
+    "name": "GPS IIR-13",
+    "launched": "2004-11-06",
+    "catalogue": 28474
+   },
+   "3": {
+    "name": "GPS IIF-8",
+    "launched": "2014-10-29",
+    "catalogue": 40294
+   },
+   "4": {
+    "name": "GPS III-1",
+    "launched": "2018-12-23",
+    "catalogue": 43873,
+    "called": "Vespucci"
+   },
+   "5": {
+    "name": "GPS IIR-M-8",
+    "launched": "2009-08-17",
+    "catalogue": 35752
+   },
+   "6": {
+    "name": "GPS IIF-6",
+    "launched": "2014-05-17",
+    "catalogue": 39741
+   },
+   "7": {
+    "name": "GPS IIR-M-6",
+    "launched": "2008-03-15",
+    "catalogue": 32711
+   },
+   "8": {
+    "name": "GPS IIF-10",
+    "launched": "2015-07-15",
+    "catalogue": 40730
+   },
+   "9": {
+    "name": "GPS IIF-7",
+    "launched": "2014-08-02",
+    "catalogue": 40105
+   },
+   "10": {
+    "name": "GPS IIF-11",
+    "launched": "2015-10-31",
+    "catalogue": 41019
+   },
+   "11": {
+    "name": "GPS III-5",
+    "launched": "2021-06-17",
+    "catalogue": 48859,
+    "called": "Neil Armstrong"
+   },
+   "12": {
+    "name": "GPS IIR-M-3",
+    "launched": "2006-11-17",
+    "catalogue": 29601
+   },
+   "13": {
+    "name": "GPS III-10",
+    "launched": "2026-04-21",
+    "catalogue": 68791
+   },
+   "14": {
+    "name": "GPS III-4",
+    "launched": "2020-11-05",
+    "catalogue": 46826,
+    "called": "Sacagawea"
+   },
+   "15": {
+    "name": "GPS IIR-M-4",
+    "launched": "2007-10-17",
+    "catalogue": 32260
+   },
+   "16": {
+    "name": "GPS IIR-8",
+    "launched": "2003-01-29",
+    "catalogue": 27663
+   },
+   "17": {
+    "name": "GPS IIR-M-1",
+    "launched": "2005-09-26",
+    "catalogue": 28874
+   },
+   "18": {
+    "name": "GPS III-2",
+    "launched": "2019-08-22",
+    "catalogue": 44506,
+    "called": "Magellan"
+   },
+   "19": {
+    "name": "GPS IIR-11",
+    "launched": "2004-03-20",
+    "catalogue": 28190
+   },
+   "20": {
+    "name": "GPS III-9",
+    "launched": "2026-01-28",
+    "catalogue": 67588,
+    "called": "Ellison Onizuka"
+   },
+   "21": {
+    "name": "GPS III-8",
+    "launched": "2025-05-30",
+    "catalogue": 64202,
+    "called": "Katherine Johnson"
+   },
+   "22": {
+    "name": "GPS IIR-5",
+    "launched": "2000-07-16",
+    "catalogue": 26407
+   },
+   "23": {
+    "name": "GPS III-3",
+    "launched": "2020-06-30",
+    "catalogue": 45854,
+    "called": "Matthew Henson"
+   },
+   "24": {
+    "name": "GPS IIF-3",
+    "launched": "2012-10-04",
+    "catalogue": 38833
+   },
+   "25": {
+    "name": "GPS IIF-1",
+    "launched": "2010-05-28",
+    "catalogue": 36585
+   },
+   "26": {
+    "name": "GPS IIF-9",
+    "launched": "2015-03-25",
+    "catalogue": 40534
+   },
+   "27": {
+    "name": "GPS IIF-4",
+    "launched": "2013-05-15",
+    "catalogue": 39166
+   },
+   "28": {
+    "name": "GPS III-6",
+    "launched": "2023-01-18",
+    "catalogue": 55268,
+    "called": "Amelia Earhart"
+   },
+   "29": {
+    "name": "GPS IIR-M-5",
+    "launched": "2007-12-20",
+    "catalogue": 32384
+   },
+   "30": {
+    "name": "GPS IIF-5",
+    "launched": "2014-02-21",
+    "catalogue": 39533
+   },
+   "31": {
+    "name": "GPS IIR-M-2",
+    "launched": "2006-09-25",
+    "catalogue": 29486
+   },
+   "32": {
+    "name": "GPS IIF-12",
+    "launched": "2016-02-05",
+    "catalogue": 41328
+   }
+  },
+  "SBAS": {
+   "121": {
+    "name": "Eutelsat 5 West B",
+    "service": "EGNOS",
+    "launched": "2019-10-09",
+    "catalogue": 44624
+   },
+   "122": {
+    "name": "Inmarsat 4-F2",
+    "service": "SOUTHPAN",
+    "launched": "2005-11-08",
+    "catalogue": 28899
+   },
+   "123": {
+    "name": "Astra 5B",
+    "service": "EGNOS",
+    "launched": "2014-03-22",
+    "catalogue": 39617
+   },
+   "125": {
+    "name": "Luch 5B",
+    "service": "SDCM",
+    "launched": "2012-11-02",
+    "catalogue": 38977
+   },
+   "127": {
+    "name": "GSAT-8",
+    "service": "GAGAN",
+    "launched": "2011-05-20",
+    "catalogue": 37605
+   },
+   "128": {
+    "name": "GSAT-10",
+    "service": "GAGAN",
+    "launched": "2012-09-28",
+    "catalogue": 38779
+   },
+   "130": {
+    "name": "BeiDou-3 G1",
+    "service": "BDSBAS",
+    "launched": "2018-11-01",
+    "catalogue": 43683
+   },
+   "131": {
+    "name": "Eutelsat 117 West B",
+    "service": "WAAS",
+    "launched": "2016-06-15",
+    "catalogue": 41589
+   },
+   "133": {
+    "name": "SES-15",
+    "service": "WAAS",
+    "launched": "2017-05-18",
+    "catalogue": 42709
+   },
+   "135": {
+    "name": "Galaxy 30",
+    "service": "WAAS",
+    "launched": "2020-08-15",
+    "catalogue": 46114
+   },
+   "136": {
+    "name": "SES-5",
+    "service": "EGNOS",
+    "launched": "2012-07-09",
+    "catalogue": 38652
+   },
+   "139": {
+    "name": "GSAT-15",
+    "service": "GAGAN",
+    "launched": "2015-11-10",
+    "catalogue": 41028
+   },
+   "140": {
+    "name": "Luch 5A",
+    "service": "SDCM",
+    "launched": "2011-12-11",
+    "catalogue": 37951
+   },
+   "141": {
+    "name": "Luch 5V",
+    "service": "SDCM",
+    "launched": "2014-04-28",
+    "catalogue": 39727
+   },
+   "143": {
+    "name": "BeiDou-3 G3",
+    "service": "BDSBAS",
+    "launched": "2020-06-23",
+    "catalogue": 45807
+   },
+   "144": {
+    "name": "BeiDou-3 G2",
+    "service": "BDSBAS",
+    "launched": "2020-03-09",
+    "catalogue": 45344
+   }
+  },
+  "QZSS": {
+   "194": {
+    "name": "QZS-2",
+    "launched": "2017-06-01",
+    "catalogue": 42738
+   },
+   "195": {
+    "name": "QZS-4",
+    "launched": "2017-10-09",
+    "catalogue": 42965
+   },
+   "196": {
+    "name": "QZS-1R",
+    "launched": "2021-10-26",
+    "catalogue": 49336
+   },
+   "199": {
+    "name": "QZS-3",
+    "launched": "2017-08-19",
+    "catalogue": 42917
+   },
+   "200": {
+    "name": "QZS-6",
+    "launched": "2025-02-02",
+    "catalogue": 62876
+   }
+  },
+  "BeiDou": {
+   "1": {
+    "name": "BeiDou-3 G4",
+    "launched": "2023-05-17",
+    "catalogue": 56564
+   },
+   "2": {
+    "name": "BeiDou-3 G2",
+    "launched": "2020-03-09",
+    "catalogue": 45344
+   },
+   "3": {
+    "name": "BeiDou-3 G3",
+    "launched": "2020-06-23",
+    "catalogue": 45807
+   },
+   "4": {
+    "name": "BeiDou-3 G1",
+    "launched": "2018-11-01",
+    "catalogue": 43683
+   },
+   "6": {
+    "name": "BeiDou-3 IGSO-1",
+    "launched": "2019-04-20",
+    "catalogue": 44204
+   },
+   "7": {
+    "name": "BeiDou-3 IGSO-2",
+    "launched": "2019-06-24",
+    "catalogue": 44337
+   },
+   "8": {
+    "name": "BeiDou-3 IGSO-3",
+    "launched": "2019-11-04",
+    "catalogue": 44709
+   },
+   "9": {
+    "name": "BeiDou-2 IGSO-6",
+    "launched": "2016-03-29",
+    "catalogue": 41434
+   },
+   "10": {
+    "name": "BeiDou-2 IGSO-7",
+    "launched": "2018-07-09",
+    "catalogue": 43539
+   },
+   "11": {
+    "name": "BeiDou-3 M25",
+    "launched": "2024-09-19",
+    "catalogue": 61186
+   },
+   "12": {
+    "name": "BeiDou-3 M26",
+    "launched": "2023-12-26",
+    "catalogue": 58655
+   },
+   "13": {
+    "name": "BeiDou-3 M27",
+    "launched": "2024-09-19",
+    "catalogue": 61187
+   },
+   "14": {
+    "name": "BeiDou-3 M28",
+    "launched": "2023-12-26",
+    "catalogue": 58654
+   },
+   "19": {
+    "name": "BeiDou-3 M1",
+    "launched": "2017-11-05",
+    "catalogue": 43001
+   },
+   "20": {
+    "name": "BeiDou-3 M2",
+    "launched": "2017-11-05",
+    "catalogue": 43002
+   },
+   "21": {
+    "name": "BeiDou-3 M3",
+    "launched": "2018-02-12",
+    "catalogue": 43208
+   },
+   "22": {
+    "name": "BeiDou-3 M4",
+    "launched": "2018-02-12",
+    "catalogue": 43207
+   },
+   "23": {
+    "name": "BeiDou-3 M5",
+    "launched": "2018-07-29",
+    "catalogue": 43581
+   },
+   "24": {
+    "name": "BeiDou-3 M6",
+    "launched": "2018-07-29",
+    "catalogue": 43582
+   },
+   "25": {
+    "name": "BeiDou-3 M11",
+    "launched": "2018-08-24",
+    "catalogue": 43603
+   },
+   "26": {
+    "name": "BeiDou-3 M12",
+    "launched": "2018-08-24",
+    "catalogue": 43602
+   },
+   "27": {
+    "name": "BeiDou-3 M7",
+    "launched": "2018-01-11",
+    "catalogue": 43107
+   },
+   "28": {
+    "name": "BeiDou-3 M8",
+    "launched": "2018-01-11",
+    "catalogue": 43108
+   },
+   "29": {
+    "name": "BeiDou-3 M9",
+    "launched": "2018-03-29",
+    "catalogue": 43245
+   },
+   "30": {
+    "name": "BeiDou-3 M10",
+    "launched": "2018-03-29",
+    "catalogue": 43246
+   },
+   "31": {
+    "name": "BeiDou-3 M22",
+    "launched": "2019-11-23",
+    "catalogue": 44793
+   },
+   "32": {
+    "name": "BeiDou-3 M13",
+    "launched": "2018-09-19",
+    "catalogue": 43622
+   },
+   "33": {
+    "name": "BeiDou-3 M14",
+    "launched": "2018-09-19",
+    "catalogue": 43623
+   },
+   "34": {
+    "name": "BeiDou-3 M15",
+    "launched": "2018-10-15",
+    "catalogue": 43648
+   },
+   "35": {
+    "name": "BeiDou-3 M16",
+    "launched": "2018-10-15",
+    "catalogue": 43647
+   },
+   "36": {
+    "name": "BeiDou-3 M17",
+    "launched": "2018-11-18",
+    "catalogue": 43706
+   },
+   "37": {
+    "name": "BeiDou-3 M18",
+    "launched": "2018-11-18",
+    "catalogue": 43707
+   },
+   "38": {
+    "name": "BeiDou-3 M21",
+    "launched": "2019-11-23",
+    "catalogue": 44794
+   },
+   "39": {
+    "name": "BeiDou-3 M23",
+    "launched": "2019-09-22",
+    "catalogue": 44543
+   },
+   "40": {
+    "name": "BeiDou-3 M24",
+    "launched": "2019-09-22",
+    "catalogue": 44542
+   },
+   "41": {
+    "name": "BeiDou-3 M19",
+    "launched": "2019-12-16",
+    "catalogue": 44864
+   },
+   "42": {
+    "name": "BeiDou-3 M20",
+    "launched": "2019-12-16",
+    "catalogue": 44865
+   }
+  }
+ }
+}

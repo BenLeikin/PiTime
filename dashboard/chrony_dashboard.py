@@ -2326,6 +2326,9 @@ STATIC_FILES = {
     "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     # Coastlines for the satellites' world view, fetched when it is opened.
     "/static/world.json": ("world.json", "application/json"),
+    # Which spacecraft is behind each satellite number, fetched when one is
+    # pointed at. Made by tools/make_satellite_table.py.
+    "/static/satellites.json": ("satellites.json", "application/json"),
     # The icon search engines and bookmarks show. An open tab swaps it for a
     # dot in the status colour.
     "/static/icon.svg": ("icon.svg", "image/svg+xml"),

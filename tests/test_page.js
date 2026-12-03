@@ -577,6 +577,42 @@ test('satellites: shapes, numbers and picking', () => {
     /^GPS 9\nused in the fix \u00b7 40 dB-Hz\n34\u00b0 up \u00b7 bearing 211\u00b0$/);
 });
 
+test('satellite names: the spacecraft behind a number', () => {
+  const { page } = loadPage();
+  // gpsd's numbers, as each system's own.
+  assert.strictEqual(page.satelliteNumber('GPS', 13), 13);
+  assert.strictEqual(page.satelliteNumber('SBAS', 46), 133);
+  assert.strictEqual(page.satelliteNumber('SBAS', 133), 133);
+  assert.strictEqual(page.satelliteNumber('QZSS', 194), 194);
+  assert.strictEqual(page.satelliteNumber('BeiDou', 419), 19);
+  assert.strictEqual(page.satelliteNumber('BeiDou', 219), 19);
+  assert.strictEqual(page.satelliteNumber('Galileo', 311), 11);
+  assert.strictEqual(page.satelliteNumber('GLONASS', 70), 6);
+
+  const now = Date.UTC(2026, 11, 3);
+  assert.strictEqual(page.launchLine('2017-05-18', now), 'launched May 2017 \u00b7 9 years ago');
+  assert.strictEqual(page.launchLine('2025-12-01', now), 'launched Dec 2025 \u00b7 1 year ago');
+  assert.strictEqual(page.launchLine('2026-04-21', now), 'launched Apr 2026 \u00b7 7 months ago');
+  assert.strictEqual(page.launchLine('2026-11-20', now), 'launched Nov 2026 \u00b7 this month');
+  assert.strictEqual(page.launchLine('', now), null);
+
+  const table = { checked: '2026-12-03', satellites: {
+    GPS: { 1: { name: 'GPS III-7', called: 'Sally Ride', launched: '2024-12-17' }, 22: { name: 'GPS IIR-5' } },
+    SBAS: { 133: { name: 'SES-15', service: 'WAAS', launched: '2017-05-18' } } } };
+  const lines = sat => [...page.spacecraftLines(table, sat, now)];
+  assert.deepStrictEqual(lines({ prn: 1, gnss: 'GPS' }), ['GPS III-7 \u201cSally Ride\u201d', 'launched Dec 2024 \u00b7 1 year ago']);
+  assert.deepStrictEqual(lines({ prn: 22, gnss: 'GPS' }), ['GPS IIR-5']);
+  assert.deepStrictEqual(lines({ prn: 46, gnss: 'SBAS' }), ['SES-15 \u00b7 WAAS 133', 'launched May 2017 \u00b7 9 years ago']);
+  // A number the table lacks is said, with the table's date; a system it lacks is not.
+  assert.deepStrictEqual(lines({ prn: 51, gnss: 'SBAS' }), ['no name on record (names checked 2026-12-03)']);
+  assert.deepStrictEqual(lines({ prn: 311, gnss: 'Galileo' }), []);
+  assert.deepStrictEqual([...page.spacecraftLines(null, { prn: 1, gnss: 'GPS' }, now)], []);
+  assert.deepStrictEqual([...page.spacecraftLines({}, { prn: 1, gnss: 'GPS' }, now)], []);
+
+  assert.strictEqual(page.satDescription({ prn: 1, gnss: 'GPS', ss: 40.2, used: true, el: 33.6, az: 211.2 }, table, now),
+    'GPS 1\nGPS III-7 \u201cSally Ride\u201d\nlaunched Dec 2024 \u00b7 1 year ago\nused in the fix \u00b7 40 dB-Hz\n34\u00b0 up \u00b7 bearing 211\u00b0');
+});
+
 test('sun: overhead point and direction from the antenna', () => {
   const { page } = loadPage();
   // The March equinox of 2026 (20 March, 14:46 UTC): the sun is over the equator.

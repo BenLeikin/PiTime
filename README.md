@@ -130,7 +130,7 @@ Everything specific to one site (who may use the server, the NTS host name, the 
 | Path | Installed to | Purpose |
 |---|---|---|
 | `dashboard/chrony_dashboard.py` | `/opt/chrony-dashboard/` | Dashboard server and data collectors |
-| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js`, `theme.js` and `world.json` (coastlines for the satellites' World view). It uses the viewer's system fonts |
+| `dashboard/static/` | `/opt/chrony-dashboard/static/` | The page: `index.html`, `dashboard.css`, `dashboard.js`, `theme.js`, `world.json` (coastlines for the satellites' World view) and `satellites.json` (which spacecraft has which satellite number). It uses the viewer's system fonts |
 | `systemd/chrony-webpage.service` | `/etc/systemd/system/` | Dashboard service (runs as `_chrony`, sandboxed) |
 | `site/etc/default/chrony-dashboard` | `/etc/default/` | **Site setting:** dashboard options (reverse proxy address, time zone) |
 | `site/etc/chrony/conf.d/site.conf` | `/etc/chrony/conf.d/` | **Site setting:** who may use the server, NTS certificate and host name |
@@ -353,6 +353,34 @@ disk every 10 minutes to spare the SD card.
   instead, and chrony's bound on its error.
 - The NTS certificate's and the leap-second table's expiry dates are listed;
   the status turns DEGRADED 21 and 30 days before them.
+- Pointing at a satellite names the spacecraft and says when it was launched
+  (see below).
+
+### Satellite names
+
+A receiver reports numbers: GPS 13, SBAS 133. Which spacecraft has a number
+changes a few times a year, when one is retired and its number handed on, so
+the names come from a table, `dashboard/static/satellites.json`, that has to
+be kept current. It covers GPS, SBAS (WAAS, EGNOS and the rest), QZSS and
+BeiDou; the list it is made from does not say which Galileo or GLONASS
+spacecraft has which number. A number the table lacks is shown as "no name
+on record" with the date the table was checked.
+
+```bash
+tools/make_satellite_table.py --check   # has anything changed? (exit 1 if so)
+tools/make_satellite_table.py           # rewrite the table; then commit and deploy
+```
+
+The tool reads [CelesTrak](https://celestrak.org/)'s satellite catalogue and
+prints what changed. Names the catalogue does not carry (the GPS III
+satellites are named after explorers) are kept by hand in
+`tools/satellite_nicknames.json`. The Pi itself fetches nothing. Two things
+remind you to run it:
+
+- `deploy.sh` says so when the table has not been checked for 90 days.
+- The `satellite-names` job in `.gitlab-ci.yml` runs `--check` in scheduled
+  pipelines only, and fails when the table is out of date. Add a schedule
+  under Build > Pipeline schedules in GitLab (monthly is plenty) to use it.
 
 ## Keeping the Pi healthy
 
@@ -434,7 +462,10 @@ The dashboard exists because every existing chrony monitoring tool is either ugl
 [MIT](LICENSE). The dashboard page uses the viewer's own system fonts and loads
 nothing from other sites. The coastlines in `dashboard/static/world.json` are made
 from [Natural Earth](https://www.naturalearthdata.com/) 1:110m land data, which is
-in the public domain, by `tools/make_world_outline.py`.
+in the public domain, by `tools/make_world_outline.py`. The satellite names and
+launch dates in `dashboard/static/satellites.json` are from
+[CelesTrak](https://celestrak.org/)'s satellite catalogue, by
+`tools/make_satellite_table.py`.
 
 ## Acknowledgments
 

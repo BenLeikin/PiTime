@@ -1423,6 +1423,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/json")
         self.assertIsInstance(json.loads(body)["land"], list)
+        status, headers, body = self.get("/static/satellites.json")
+        self.assertEqual((status, headers["Content-Type"]), (200, "application/json"))
+        self.assertIn("GPS", json.loads(body)["satellites"])
 
     def test_page_needs_no_fonts_from_anywhere(self):
         # System fonts only: nothing to fetch from this server or another.
