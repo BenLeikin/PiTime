@@ -2115,9 +2115,15 @@ async function fetchTrails() {
 // The browser tab: a coloured dot and the status in the title, so the
 // server's state shows from another tab.
 // ============================================================================
+// Search engines run this page too, and would index "● OK · host" as its
+// title and a coloured dot as its icon. They keep the page's own.
+function isCrawler(userAgent) {
+  return /bot|crawl|spider|slurp|preview/i.test(userAgent || '');
+}
 let lastTabStatus = null;
 function updateTabStatus(status, host) {
   const label = status || 'NO LINK';
+  if (isCrawler(typeof navigator === 'undefined' ? '' : navigator.userAgent)) return;
   if (label === lastTabStatus) return;
   lastTabStatus = label;
   const words = { OK: 'OK', DEGRADED: 'Degraded', FAULT: 'Fault' }[label] || 'No connection';
@@ -2134,7 +2140,10 @@ function updateTabStatus(status, host) {
     g.arc(16, 16, 13, 0, 2 * Math.PI);
     g.fill();
     const link = document.getElementById('favicon');
-    if (link) link.href = c.toDataURL('image/png');
+    if (link) {
+      link.type = 'image/png';
+      link.href = c.toDataURL('image/png');
+    }
   } catch (e) { /* no canvas: the title still says it */ }
 }
 

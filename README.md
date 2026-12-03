@@ -188,7 +188,7 @@ sudo password. Config files are backed up on the Pi as
 ```
 python3 chrony_dashboard.py [--port 8080] [--bind 0.0.0.0] [--pps-refid PPS]
                            [--cache-ttl 2] [--trusted-proxy IP]... [--timezone NAME]
-                           [--ntp-name NAME] [--version]
+                           [--ntp-name NAME] [--site-name NAME] [--version]
 ```
 
 The service takes its site options from `DASHBOARD_OPTS` in
@@ -222,6 +222,13 @@ With `--ntp-name NAME` the page shows a "Use this server" card with lines to
 paste into clients, using that name (and NTS, if a certificate is set up).
 Without it, only viewers on the server's own network see the card, with its
 IP address.
+
+**Search engines.** The page tells them what it is: a title, a description
+and an icon (`/static/icon.svg`), so a result reads "NAME · GPS time server"
+with a sentence about the server instead of scraps of the page. NAME is
+`--site-name` (your public web address, say), else `--ntp-name`, else the host
+name. An open tab still shows the status in its title and a coloured dot as
+its icon; crawlers are left with the page's own.
 
 **Who sees what.** Viewers on the server's own network see everything.
 Everyone else gets a snapshot with client addresses shortened

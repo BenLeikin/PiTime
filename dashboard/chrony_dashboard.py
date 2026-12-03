@@ -2278,7 +2278,14 @@ STATIC_FILES = {
     "/static/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     # Coastlines for the satellites' world view, fetched when it is opened.
     "/static/world.json": ("world.json", "application/json"),
+    # The icon search engines and bookmarks show. An open tab swaps it for a
+    # dot in the status colour.
+    "/static/icon.svg": ("icon.svg", "image/svg+xml"),
 }
+# What a search engine shows under the page's title. {name} is the site name.
+# Search engines cut it at about 155 characters.
+DESCRIPTION = ("{name} is a stratum 1 NTP time server disciplined by GPS. Live accuracy, "
+               "satellites in view, clock stability and how to use it.")
 ASSETS = {}   # URL path -> {"body", "gzip", "type", "version"}
 PAGE = {}     # {"body", "gzip"} for index.html
 
@@ -2301,8 +2308,12 @@ def detect_timezone():
     return "UTC"
 
 
-def load_page(hostname=None, tz=None, static_dir=STATIC_DIR):
-    """Read the page and its assets from disk into ASSETS and PAGE."""
+def load_page(hostname=None, tz=None, static_dir=STATIC_DIR, site_name=None):
+    """Read the page and its assets from disk into ASSETS and PAGE.
+
+    site_name is what the browser title and search engines call the site;
+    without one it is the host name.
+    """
     versions = {}
     for url, (filename, content_type) in STATIC_FILES.items():
         with open(os.path.join(static_dir, filename), "rb") as f:
@@ -2315,8 +2326,13 @@ def load_page(hostname=None, tz=None, static_dir=STATIC_DIR):
         versions[filename] = version
     with open(os.path.join(static_dir, "index.html"), encoding="utf-8") as f:
         html = f.read()
+    hostname = hostname or socket.gethostname()
+    site_name = html_escape(site_name or hostname, quote=True)
     html = (html
-            .replace("{hostname}", html_escape(hostname or socket.gethostname()))
+            .replace("{description}", DESCRIPTION.format(name=site_name))
+            .replace("{site_name}", site_name)
+            .replace("{icon_version}", versions["icon.svg"])
+            .replace("{hostname}", html_escape(hostname))
             .replace("{timezone}", html_escape(tz or detect_timezone(), quote=True))
             .replace("{version}", __version__)
             .replace("{css_version}", versions["dashboard.css"])
@@ -2501,6 +2517,10 @@ def main():
                         help="the name or address clients should use for this NTP "
                              "server, shown on the page with setup lines "
                              "(default: viewers on the local network see its IP address)")
+    parser.add_argument("--site-name", metavar="NAME",
+                        help="what the browser title and search engines call this "
+                             "site, such as its public web address "
+                             "(default: --ntp-name, else the host name)")
     parser.add_argument("--timezone", metavar="NAME",
                         help="IANA time zone for the header clock "
                              "(default: this server's, e.g. America/Los_Angeles)")
@@ -2514,7 +2534,7 @@ def main():
     HISTORY.path = os.path.join(args.state_dir, os.path.basename(HISTORY_FILE))
     SKYMAP.path = os.path.join(args.state_dir, "skymap.json")
     TRAILS.path = os.path.join(args.state_dir, "trails.json")
-    load_page(tz=args.timezone)
+    load_page(tz=args.timezone, site_name=args.site_name or args.ntp_name)
     threading.Thread(target=_gps_monitor, name="gps-monitor", daemon=True).start()
     threading.Thread(target=_history_recorder, name="history", daemon=True).start()
     threading.Thread(target=_pps_poller, name="pps", daemon=True).start()

@@ -660,6 +660,20 @@ test('clients: request rate, busiest, and the lines to paste', () => {
   assert.match(lines[2].line, /manualpeerlist:"time.example.org"/);
 });
 
+test('search engines keep the page\'s own title and icon', () => {
+  const { page } = loadPage();
+  for (const agent of ['Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+    'Mozilla/5.0 (compatible; bingbot/2.0)', 'DuckDuckBot/1.1', 'Twitterbot/1.0',
+    'Mozilla/5.0 (compatible; YandexBot/3.0)', 'Baiduspider']) {
+    assert.strictEqual(page.isCrawler(agent), true, agent);
+  }
+  for (const agent of ['Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1',
+    '', undefined]) {
+    assert.strictEqual(page.isCrawler(agent), false, String(agent));
+  }
+});
+
 test('clock faces and small formats', () => {
   const { page } = loadPage();
   assert.deepStrictEqual({ ...page.handAngles(3, 0, 0, 0) }, { hour: 90, minute: 0, second: 0 });

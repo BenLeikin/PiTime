@@ -10,4 +10,7 @@
 #                      page then shows everyone lines to paste into their
 #                      devices. Without it, only viewers on the server's own
 #                      network see them, with its IP address.
-DASHBOARD_OPTS="--trusted-proxy 10.0.0.69"
+# --site-name NAME     what the browser title and search engines call the
+#                      site, such as its public web address (default: the
+#                      --ntp-name, else the host name).
+DASHBOARD_OPTS="--trusted-proxy 10.0.0.69 --site-name ntp.pilg0re.net"

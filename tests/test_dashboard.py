@@ -4,6 +4,7 @@ import contextlib
 from datetime import UTC, datetime
 import importlib.util
 import json
+import re
 import math
 import os
 import socket
@@ -1279,6 +1280,36 @@ class HttpTests(unittest.TestCase):
             return response.status, dict(response.getheaders()), response.read()
         finally:
             conn.close()
+
+    def test_page_tells_search_engines_what_it_is(self):
+        # Without these a search engine made its own summary out of the
+        # page's placeholders ("--:--:--", "Checking...").
+        page = self.get("/")[2].decode()
+        head = page[:page.index("</head>")]
+        self.assertIn("<title>test&lt;host&gt; \u00b7 GPS time server</title>", head)
+        description = re.search(r'<meta name="description" content="([^"]*)">', head).group(1)
+        self.assertTrue(description.startswith("test&lt;host&gt; is a stratum 1 NTP time server"))
+        self.assertLessEqual(len(cd.DESCRIPTION.format(name="time.example.org")), 155)
+        self.assertIn(f'<meta property="og:description" content="{description}">', head)
+        self.assertIn('<meta property="og:site_name" content="test&lt;host&gt;">', head)
+        for placeholder in ("{site_name}", "{description}", "{icon_version}", "{name}"):
+            self.assertNotIn(placeholder, page)
+        # A real icon file: search engines do not show a data: URL.
+        icon = re.search(r'<link rel="icon"[^>]*href="([^"]*)"', head).group(1)
+        self.assertEqual(icon, f"/static/icon.svg?v={cd.ASSETS['/static/icon.svg']['version']}")
+        status, headers, body = self.get(icon)
+        self.assertEqual((status, headers["Content-Type"]), (200, "image/svg+xml"))
+        self.assertTrue(body.lstrip().startswith(b"<svg"))
+
+    def test_site_name_is_what_search_engines_are_told(self):
+        try:
+            cd.load_page(hostname="time", tz="UTC", site_name='ntp.example.org"><b>')
+            page = cd.PAGE["body"].decode()
+            self.assertIn("<title>ntp.example.org&quot;&gt;&lt;b&gt; \u00b7 GPS time server</title>", page)
+            self.assertIn('content="ntp.example.org&quot;&gt;&lt;b&gt; is a stratum 1', page)
+            self.assertIn('<h1 id="h-hostname">time</h1>', page)      # the header keeps the host
+        finally:
+            cd.load_page(hostname="test<host>", tz="Europe/Berlin")
 
     def test_page_is_filled_in_and_links_versioned_assets(self):
         status, headers, body = self.get("/")
