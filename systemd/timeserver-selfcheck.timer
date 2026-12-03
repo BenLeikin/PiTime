@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the time server every five minutes
+
+[Timer]
+# Not straight after boot: the boot tuning may still be waiting for the GPS.
+OnBootSec=10min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

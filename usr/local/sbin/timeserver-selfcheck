@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""Checks the time server's chain and repairs what a restart can repair.
+
+Run every five minutes by timeserver-selfcheck.timer. It looks at the chain
+from the GPS to the dashboard:
+
+  services   chrony, gpsd, the dashboard and the temperature filter are running
+  GPS        gpsd has recognised the receiver, and the receiver has a fix
+  pulses     the GPS sends as many a second as chrony.conf expects
+  tuning     timeserver-tune finished at boot
+  chrony     it answers, and it is synchronised to the pulses
+  dashboard  it answers
+  board      the power supply is not sagging, the disk is not full
+
+and repairs with the mildest thing that can work: start a stopped service, run
+the boot tuning again (which also sets the GPS's serial speed and pulse rate),
+restart chrony or the dashboard. It never reboots the Pi and never touches a
+config file. What it cannot repair (no sky view, wiring, power) it only
+reports.
+
+It is deliberately slow to act. A problem must last (COUNTS below) before it
+is repaired, each repair is tried at most three times in six hours and never
+within ten minutes of the last try, and after a repair the next look is left
+to the next run. The journal gets a line only when something changes:
+
+  journalctl -u timeserver-selfcheck
+
+  timeserver-selfcheck --show    what it sees now; changes nothing
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+STATE_PATH = os.environ.get("SELFCHECK_STATE", "/run/timeserver-selfcheck/state.json")
+CHRONY_CONF = os.environ.get("CHRONY_CONF", "/etc/chrony/chrony.conf")
+DASHBOARD_UNIT = "/etc/systemd/system/chrony-webpage.service"
+PPS_ASSERT = "/sys/class/pps/pps0/assert"
+TUNE = "timeserver-tune.service"
+
+# (unit that says the service is wanted, unit that must be running)
+SERVICES = (
+    ("chrony.service", "chrony.service"),
+    ("gpsd.socket", "gpsd.service"),
+    ("chrony-webpage.service", "chrony-webpage.service"),
+    ("timeserver-tempfilter.service", "timeserver-tempfilter.service"),
+)
+
+# How many runs in a row a problem must be seen before its repair is tried.
+# At a run every five minutes, 6 is half an hour: chrony needs a few minutes
+# to return to the pulses after any restart, and must not be restarted for it.
+COUNTS = {"gps-unseen": 2, "pulse-rate": 2, "chrony-silent": 2,
+          "not-on-pps": 6, "dashboard-silent": 2}
+TRIES = 3                 # tries of one repair ...
+TRIES_WINDOW_S = 6 * 3600  # ... in this long
+TRIES_GAP_S = 600         # and at least this long apart
+KEEP_ACTIONS = 20         # repairs remembered in the state file
+
+REPAIRS = {
+    "retune": [["systemctl", "restart", TUNE]],
+    # The GPS sends more pulses than chrony expects: chrony would take one of
+    # the extra pulses for the top of the second, so it is stopped meanwhile.
+    "retune-chrony-stopped": [["systemctl", "stop", "chrony.service"],
+                              ["systemctl", "restart", TUNE],
+                              ["systemctl", "start", "chrony.service"]],
+}
+
+
+def restart(unit):
+    """The commands that restart one unit."""
+    return [["systemctl", "restart", unit]]
+
+
+def run(command, timeout=10):
+    """A command's output, or None if it failed or took too long."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def unit_state(unit, what="is-active"):
+    """systemctl's one-word answer about a unit: "active", "failed", "enabled" ..."""
+    try:
+        result = subprocess.run(["systemctl", what, unit], capture_output=True,
+                                text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    return result.stdout.strip() or "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Reading the machine
+# ---------------------------------------------------------------------------
+
+def pulses_expected(conf_text):
+    """Pulses a second chrony is configured for: "rate N" on the PPS line, else 1."""
+    for line in conf_text.splitlines():
+        words = line.split()
+        if words[:2] == ["refclock", "PPS"]:
+            if "rate" in words[:-1]:
+                return int(words[words.index("rate") + 1])
+            return 1
+    return None
+
+
+def pulse_count(text):
+    """The pulse counter in /sys/class/pps/pps0/assert: "1796261802.000934716#4892"."""
+    try:
+        return int(text.strip().rsplit("#", 1)[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def pulses_seen(path=PPS_ASSERT, over_s=2.0):
+    """Pulses a second arriving now, or None without a pulse device."""
+    try:
+        with open(path) as f:
+            first = pulse_count(f.read())
+        started = time.monotonic()
+        time.sleep(over_s)
+        with open(path) as f:
+            second = pulse_count(f.read())
+        elapsed = time.monotonic() - started
+    except OSError:
+        return None
+    if first is None or second is None:
+        return None
+    return round((second - first) / elapsed)
+
+
+def gps_report(text):
+    """What gpsd says: is a receiver recognised, and its fix (0 none, 2, 3)."""
+    recognised, mode = False, None
+    for line in (text or "").splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if item.get("class") == "DEVICES":
+            recognised = any(d.get("driver") not in (None, "PPS")
+                             for d in item.get("devices", []))
+        elif item.get("class") == "TPV" and "mode" in item:
+            mode = item["mode"]
+    return {"answers": bool(text), "recognised": recognised, "mode": mode}
+
+
+def chrony_report(sources_csv):
+    """From "chronyc -c sources": is there a PPS source, and is it the selected one."""
+    if sources_csv is None:
+        return {"answers": False, "has_pps": False, "on_pps": False}
+    has_pps = on_pps = False
+    for line in sources_csv.splitlines():
+        fields = line.split(",")
+        if len(fields) > 2 and fields[0] == "#" and fields[2] == "PPS":
+            has_pps = True
+            on_pps = fields[1] == "*"
+    return {"answers": True, "has_pps": has_pps, "on_pps": on_pps}
+
+
+def dashboard_port(unit_text):
+    """The port in the dashboard unit's command line, or None without the unit."""
+    found = re.search(r"--port[ =](\d+)", unit_text or "")
+    return int(found.group(1)) if found else None
+
+
+def dashboard_answers(port, timeout=5):
+    """Does the dashboard's health report answer on this machine?"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health",
+                                    timeout=timeout) as reply:
+            return reply.status == 200
+    except (OSError, ValueError):
+        return False
+
+
+def read(path):
+    """A file's text, or "" if it cannot be read."""
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def gather():
+    """Everything diagnose() needs, read from the machine."""
+    facts = {"services": {}, "tune": unit_state(TUNE)}
+    for wanted_by, unit in SERVICES:
+        if unit_state(wanted_by, "is-enabled") in ("enabled", "enabled-runtime", "static"):
+            facts["services"][unit] = unit_state(unit)
+    facts["tune_wanted"] = unit_state(TUNE, "is-enabled") == "enabled"
+    facts["gps"] = gps_report(run(["gpspipe", "-w", "-n", "10"], timeout=8) or "")
+    facts["pulses_expected"] = pulses_expected(read(CHRONY_CONF))
+    facts["pulses_seen"] = pulses_seen()
+    facts["chrony"] = chrony_report(run(["chronyc", "-c", "sources"]))
+    port = dashboard_port(read(DASHBOARD_UNIT))
+    facts["dashboard"] = None if port is None else dashboard_answers(port)
+    throttled = run(["vcgencmd", "get_throttled"])
+    try:
+        facts["throttled"] = int(throttled.strip().split("=")[1], 16) if throttled else 0
+    except (IndexError, ValueError):
+        facts["throttled"] = 0
+    try:
+        disk = os.statvfs("/")
+        facts["disk_free"] = disk.f_bavail / disk.f_blocks
+    except OSError:
+        facts["disk_free"] = 1.0
+    return facts
+
+
+# ---------------------------------------------------------------------------
+# Deciding
+# ---------------------------------------------------------------------------
+
+def diagnose(facts):
+    """The problems in what gather() found, each {key, text, repair}.
+
+    "repair" names what would repair it: a unit to restart, a key of REPAIRS,
+    or None for what only a person can repair. Problems further down the chain
+    are left out while one above them explains them.
+    """
+    problems = []
+
+    def add(key, text, repair=None):
+        problems.append({"key": key, "text": text, "repair": repair})
+
+    services = facts["services"]
+    for unit, state in services.items():
+        if state not in ("active", "activating", "reloading"):
+            add(f"stopped:{unit}", f"{unit} is not running ({state})", unit)
+    running = {unit for unit, state in services.items() if state == "active"}
+
+    tune_busy = facts["tune"] == "activating"
+    gps = facts["gps"]
+    gps_ok = False
+    if "gpsd.service" in running and not tune_busy:
+        if not gps["recognised"]:
+            add("gps-unseen", "gpsd has not recognised the GPS", "retune")
+        elif not gps["mode"] or gps["mode"] < 2:
+            add("no-fix", "the GPS has no fix (sky view, antenna, cable?)")
+        else:
+            gps_ok = True
+
+    if facts["tune_wanted"] and facts["tune"] in ("failed", "inactive"):
+        add("tune-failed", f"the boot tuning did not finish ({facts['tune']})", "retune")
+
+    expected, seen = facts["pulses_expected"], facts["pulses_seen"]
+    pulses_ok = False
+    if gps_ok and expected and seen is not None:
+        if seen == 0:
+            add("no-pulses", "the GPS has a fix but no pulses arrive (PPS wire?)")
+        elif seen > expected:
+            add("pulse-rate", f"the GPS sends {seen} pulses a second, chrony expects {expected}",
+                "retune-chrony-stopped")
+        elif seen < expected:
+            add("pulse-rate", f"the GPS sends {seen} pulses a second, chrony expects {expected}",
+                "retune")
+        else:
+            pulses_ok = True
+
+    chrony = facts["chrony"]
+    if "chrony.service" in running:
+        if not chrony["answers"]:
+            add("chrony-silent", "chrony is running but does not answer", "chrony.service")
+        elif (chrony["has_pps"] and not chrony["on_pps"] and pulses_ok
+              and not any(p["repair"] in REPAIRS for p in problems)):
+            add("not-on-pps", "the GPS and its pulses are fine but chrony is not using them",
+                "chrony.service")
+
+    if "chrony-webpage.service" in running and facts["dashboard"] is False:
+        add("dashboard-silent", "the dashboard is running but does not answer",
+            "chrony-webpage.service")
+
+    if facts["throttled"] & 0x1:
+        add("under-voltage", "the power supply is sagging now (under-voltage)")
+    if facts["disk_free"] < 0.05:
+        add("disk-full", f"the disk is {100 - facts['disk_free'] * 100:.0f}% full")
+    return problems
+
+
+def decide(problems, state, now):
+    """Updates state for this run; returns (lines to log, repairs to try).
+
+    state is the last run's {"seen": {key: runs in a row}, "tries": {repair:
+    [times]}, "gave_up": {repair: time}, "problems": {key: text}, "actions":
+    [the repairs made, newest last]}.
+    """
+    lines, repairs = [], []
+    seen = {p["key"]: state.get("seen", {}).get(p["key"], 0) + 1 for p in problems}
+    before = state.get("problems", {})
+    for key, text in before.items():
+        if key not in seen:
+            lines.append(f"recovered: {text}")
+    tries = {name: [t for t in times if now - t < TRIES_WINDOW_S]
+             for name, times in state.get("tries", {}).items()}
+    gave_up = dict(state.get("gave_up", {}))
+    for name in list(gave_up):
+        if not tries.get(name):
+            del gave_up[name]
+
+    for problem in problems:
+        key, repair = problem["key"], problem["repair"]
+        if key not in before:
+            lines.append(f"problem: {problem['text']}"
+                         + ("" if repair else " - nothing I can repair"))
+        if repair is None or repair in repairs:
+            continue
+        if seen[key] < COUNTS.get(key, 1):
+            continue
+        earlier = tries.get(repair, [])
+        if len(earlier) >= TRIES:
+            if repair not in gave_up:
+                gave_up[repair] = now
+                lines.append(f"giving up on {describe(repair)} for now: {TRIES} tries "
+                             f"did not repair it ({problem['text']})")
+            continue
+        if earlier and now - earlier[-1] < TRIES_GAP_S:
+            continue
+        repairs.append(repair)
+        tries.setdefault(repair, []).append(now)
+        # Judge the repair on fresh sightings, not on the ones before it.
+        seen[key] = 0
+
+    actions = state.get("actions", [])[-KEEP_ACTIONS:]
+    state.clear()
+    state.update({"seen": seen, "tries": {k: v for k, v in tries.items() if v},
+                  "gave_up": gave_up,
+                  "problems": {p["key"]: p["text"] for p in problems},
+                  "actions": actions, "checked": now})
+    return lines, repairs
+
+
+def describe(repair):
+    """A repair in words, for the journal."""
+    if repair in REPAIRS:
+        return "running the boot tuning again"
+    return f"restarting {repair}"
+
+
+def commands(repair):
+    """The commands a repair runs."""
+    return REPAIRS.get(repair) or restart(repair)
+
+
+def apply(repair):
+    """Run a repair's commands, all of them even if one fails. True if all worked."""
+    worked = True
+    for command in commands(repair):
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=540, check=False)
+            worked = worked and result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            worked = False
+    return worked
+
+
+# ---------------------------------------------------------------------------
+
+def load_state(path):
+    """The last run's state, or {} on the first run after boot."""
+    try:
+        with open(path) as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, state):
+    """Write the state where the next run, and the dashboard, can read it."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump(state, f)
+        os.chmod(path + ".tmp", 0o644)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        say(f"could not save {path}: {e}", level=4)
+
+
+def say(text, level=5):
+    """One line to the journal."""
+    # "<5>" is journald's "notice": the unit drops anything quieter, so that
+    # an uneventful run every five minutes writes nothing to the SD card.
+    print(f"<{level}>timeserver-selfcheck: {text}", file=sys.stderr, flush=True)
+
+
+def show(facts, problems):
+    """Print what was found, for --show."""
+    services = ", ".join(f"{unit.removesuffix('.service')} {state}"
+                         for unit, state in facts["services"].items())
+    gps = facts["gps"]
+    chrony = facts["chrony"]
+    print(f"services   {services}")
+    print(f"tuning     {facts['tune']}")
+    print(f"GPS        {'recognised' if gps['recognised'] else 'not recognised'},"
+          f" fix mode {gps['mode']}")
+    print(f"pulses     {facts['pulses_seen']} a second (chrony expects {facts['pulses_expected']})")
+    print(f"chrony     {'on PPS' if chrony['on_pps'] else 'not on PPS'}"
+          f"{'' if chrony['answers'] else ' (no answer)'}")
+    print(f"dashboard  {'answers' if facts['dashboard'] else 'no answer'}")
+    print(f"board      throttled flags {facts['throttled']:#x},"
+          f" disk {facts['disk_free'] * 100:.0f}% free")
+    if not problems:
+        print("\nNothing wrong.")
+    for problem in problems:
+        repair = describe(problem["repair"]) if problem["repair"] else "nothing I can repair"
+        print(f"\nPROBLEM  {problem['text']}\n         repair: {repair}")
+
+
+def main(argv=None):
+    """Look, decide, repair, remember."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--show", action="store_true",
+                        help="print what it sees and would repair; change nothing")
+    args = parser.parse_args(argv)
+
+    facts = gather()
+    problems = diagnose(facts)
+    if args.show:
+        show(facts, problems)
+        return 1 if problems else 0
+
+    state = load_state(STATE_PATH)
+    lines, repairs = decide(problems, state, time.time())
+    for line in lines:
+        say(line)
+    actions = state["actions"]
+    for repair in repairs:
+        say(f"repair: {describe(repair)}")
+        worked = apply(repair)
+        if not worked:
+            say(f"repair failed: {describe(repair)}", level=4)
+        actions.append({"time": time.time(), "repair": describe(repair), "worked": worked})
+    save_state(STATE_PATH, state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

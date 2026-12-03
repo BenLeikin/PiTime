@@ -126,6 +126,14 @@ install_config site/etc/default/chrony-dashboard /etc/default/chrony-dashboard |
 
 if [[ $WITH_CONFIGS -eq 1 ]]; then
   log "Installing system configs"
+  # The self-check starts whatever it finds stopped, and this script stops
+  # things on purpose (chrony, while the GPS changes its pulse rate). So the
+  # check is paused until the end; one that is running is left to finish.
+  systemctl stop timeserver-selfcheck.timer 2>/dev/null || true
+  for _ in $(seq 1 390); do
+    [ "$(systemctl is-active timeserver-selfcheck.service 2>/dev/null)" = activating ] || break
+    sleep 2
+  done
   # Smoothed temperature for chrony's tempcomp. Installed and started before
   # chrony's config, which reads the file it writes.
   if install_config usr/local/sbin/timeserver-tempfilter \
@@ -164,6 +172,13 @@ if [[ $WITH_CONFIGS -eq 1 ]]; then
     /etc/systemd/system/timeserver-tune.service || true
   systemctl daemon-reload
   systemctl enable timeserver-tune.service >/dev/null 2>&1
+  # The five-minute self-check. Its timer is started at the end of this script.
+  install_config usr/local/sbin/timeserver-selfcheck /usr/local/sbin/timeserver-selfcheck 0755 || true
+  install_config systemd/timeserver-selfcheck.service \
+    /etc/systemd/system/timeserver-selfcheck.service || true
+  install_config systemd/timeserver-selfcheck.timer \
+    /etc/systemd/system/timeserver-selfcheck.timer || true
+  systemctl daemon-reload
   # Receiver for pushed NTS certificates (see scripts/sync-nts-cert.sh.example).
   install_config usr/local/sbin/nts-cert-receiver /usr/local/sbin/nts-cert-receiver 0755 || true
 
@@ -237,6 +252,10 @@ log "Restarting $UNIT"
 systemctl daemon-reload
 systemctl enable "$UNIT" >/dev/null 2>&1
 systemctl restart "$UNIT"
+if [[ $WITH_CONFIGS -eq 1 ]]; then
+  systemctl enable timeserver-selfcheck.timer >/dev/null 2>&1
+  systemctl start timeserver-selfcheck.timer
+fi
 
 log "Waiting for the dashboard to answer"
 for _ in $(seq 1 20); do

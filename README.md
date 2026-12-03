@@ -20,6 +20,7 @@ https://ntp.pilg0re.net
 - **Temperature compensation** tooling that fits chrony's `tempcomp` from the Pi's own logs
 - **Wired + Wi-Fi failover** on one address, so clients never need reconfiguring
 - **Internet NTP fallback** when GPS signal is lost
+- **Self-check** every five minutes on the Pi: restarts what has stopped and runs the GPS set-up again when the GPS has gone quiet, without ever rebooting
 - **Alerting**: a monitor on another machine posts to a webhook when the server turns unhealthy or stops answering
 - **Rate limiting** per client, so a public server cannot be abused or swamped
 - **One-command install and deploy**, with config backups and a health check
@@ -144,6 +145,7 @@ Everything specific to one site (who may use the server, the NTS host name, the 
 | `usr/local/sbin/timeserver-tune` | `/usr/local/sbin/` | Boot-time low-jitter settings: fixed CPU speed, other interrupts off the PPS CPU, GPS stationary mode and pulse rate |
 | `systemd/timeserver-tune.service` | `/etc/systemd/system/` | Runs `timeserver-tune` at boot |
 | `usr/local/sbin/timeserver-tempfilter`, `systemd/timeserver-tempfilter.service` | `/usr/local/sbin/`, `/etc/systemd/system/` | Keeps a five-minute average of the CPU temperature for chrony's `tempcomp` |
+| `usr/local/sbin/timeserver-selfcheck`, `systemd/timeserver-selfcheck.service`, `.timer` | `/usr/local/sbin/`, `/etc/systemd/system/` | Every five minutes: checks the chain from GPS to dashboard and repairs what a restart can repair |
 | `etc/systemd/system.conf.d/90-timeserver-watchdog.conf` | `/etc/systemd/system.conf.d/` | Hardware watchdog: reboots the Pi if it hangs |
 | `etc/apt/apt.conf.d/20auto-upgrades`, `52timeserver-unattended-upgrades` | `/etc/apt/apt.conf.d/` | Automatic security updates; reboot only when one needs it |
 | `etc/udev/rules.d/99-pps.rules` | `/etc/udev/rules.d/` | Makes `/dev/pps*` readable without root (copy by hand) |
@@ -258,6 +260,40 @@ server that is confidently wrong, such as one locked to the wrong second.
 A change is reported once it has lasted three runs, so restarts stay quiet;
 recovery is reported too, and a lasting problem is repeated daily. The
 webhook can be Discord, Slack, Mattermost or Google Chat.
+
+## Self-check
+
+The monitor above tells you something is wrong; `timeserver-selfcheck` tries
+to put it right first. It exists because of one night: after an automatic
+reboot gpsd never found the GPS, and the server ran on internet time for 14
+hours until someone looked. A timer runs the check on the Pi every five
+minutes (from ten minutes after boot). It looks at the whole chain and repairs
+with the mildest thing that can work:
+
+| It finds | It does |
+|---|---|
+| chrony, gpsd, the dashboard or the temperature filter not running | starts it |
+| gpsd has not recognised the GPS, or the boot tuning failed | runs the boot tuning again, which also sets the GPS's serial speed |
+| the GPS sends fewer pulses a second than `chrony.conf` expects (it lost power) | runs the boot tuning again |
+| the GPS sends more pulses than chrony expects | the same, with chrony stopped meanwhile |
+| GPS and pulses fine, but chrony has not used them for half an hour | restarts chrony |
+| chrony or the dashboard running but not answering | restarts it |
+| no fix, no pulses, under-voltage, disk nearly full | reports it: these need a person |
+
+It never reboots the Pi and never changes a config file. It is slow on
+purpose: most problems must last two runs before a repair, each repair is
+tried at most three times in six hours and never within ten minutes of the
+last try, and then it gives up and says so. The journal gets a line only when
+something changes, so a healthy server writes nothing:
+
+```bash
+sudo timeserver-selfcheck --show          # what it sees now; changes nothing
+journalctl -u timeserver-selfcheck        # problems, repairs and recoveries
+```
+
+Because it starts whatever it finds stopped, pause it before stopping a
+service on purpose: `sudo systemctl stop timeserver-selfcheck.timer`, and
+`start` it afterwards. `install.sh --configs` does that by itself.
 
 ## Wired + Wi-Fi failover
 

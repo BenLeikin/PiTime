@@ -291,7 +291,18 @@ echo '*/5 * * * * root /usr/local/bin/timeserver-monitor' | sudo tee /etc/cron.d
 
 It reports a change once it has lasted three runs (so a restart stays quiet), reports recovery, and repeats a lasting problem once a day.
 
-## 12. Updating from a workstation
+## 12. Self-check
+
+`install.sh --configs` also installs `timeserver-selfcheck` and a timer that runs it every five minutes, starting ten minutes after boot. It checks that the services are running, that gpsd has recognised the GPS and the GPS has a fix, that the GPS sends the pulse rate `chrony.conf` expects, that chrony is synchronised to the pulses, and that the dashboard answers. It repairs what a restart can repair: it starts a stopped service, runs the boot tuning of section 10 again, or restarts chrony or the dashboard. It never reboots the Pi and never edits a config file; the table in the README lists each case.
+
+```bash
+sudo timeserver-selfcheck --show          # what it sees now; changes nothing
+journalctl -u timeserver-selfcheck        # problems, repairs and recoveries
+```
+
+It starts whatever it finds stopped. Before stopping chrony or gpsd on purpose, pause it with `sudo systemctl stop timeserver-selfcheck.timer`, and `start` the timer again when you are done. To turn it off for good, `sudo systemctl disable --now timeserver-selfcheck.timer`.
+
+## 13. Updating from a workstation
 
 Once the Pi is set up, `deploy.sh` pushes changes from a checkout on another machine and runs `install.sh` there:
 

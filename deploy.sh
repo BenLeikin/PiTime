@@ -43,6 +43,9 @@ FILES=(
   etc/sysctl.d/90-timeserver-failover.conf
   usr/local/sbin/timeserver-tune
   usr/local/sbin/timeserver-tempfilter
+  usr/local/sbin/timeserver-selfcheck
+  systemd/timeserver-selfcheck.service
+  systemd/timeserver-selfcheck.timer
   systemd/timeserver-tempfilter.service
   systemd/timeserver-tune.service
   etc/systemd/system.conf.d/90-timeserver-watchdog.conf
@@ -94,6 +97,9 @@ usr/local/sbin/timeserver-tune:/usr/local/sbin/timeserver-tune \
 usr/local/sbin/timeserver-tempfilter:/usr/local/sbin/timeserver-tempfilter \
 systemd/timeserver-tempfilter.service:/etc/systemd/system/timeserver-tempfilter.service \
 systemd/timeserver-tune.service:/etc/systemd/system/timeserver-tune.service \
+usr/local/sbin/timeserver-selfcheck:/usr/local/sbin/timeserver-selfcheck \
+systemd/timeserver-selfcheck.service:/etc/systemd/system/timeserver-selfcheck.service \
+systemd/timeserver-selfcheck.timer:/etc/systemd/system/timeserver-selfcheck.timer \
 site/etc/systemd/system/gitlab-runner.service.d/timeserver.conf:/etc/systemd/system/gitlab-runner.service.d/timeserver.conf \
 etc/systemd/system.conf.d/90-timeserver-watchdog.conf:/etc/systemd/system.conf.d/90-timeserver-watchdog.conf \
 etc/apt/apt.conf.d/20auto-upgrades:/etc/apt/apt.conf.d/20auto-upgrades \

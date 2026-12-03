@@ -3,6 +3,7 @@ target-version = "py311"
 line-length = 100
 extend-include = [
     "etc/NetworkManager/dispatcher.d/50-link-failover-garp",
+    "usr/local/sbin/timeserver-selfcheck",
     "usr/local/sbin/timeserver-tempfilter",
 ]
 
