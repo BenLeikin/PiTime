@@ -1,5 +1,6 @@
-"""Tests for the GPS pulse-rate part of usr/local/sbin/timeserver-tune: the
-bytes sent to the GPS, and that the rate follows chrony.conf."""
+"""Tests for the GPS part of usr/local/sbin/timeserver-tune: the bytes sent to
+the GPS, that the pulse rate follows chrony.conf, and that the serial speed
+follows gpsd's settings."""
 
 import os
 import struct
@@ -95,6 +96,80 @@ class PulseRateTests(unittest.TestCase):
             # by arrives only once a second.
             self.assertGreater(2 ** -int(words[words.index("dpoll") + 1]), int(rate))
             self.assertGreaterEqual(int(words[words.index("maxlockage") + 1]), 2 * int(rate))
+
+
+def checksum(body):
+    """The two UBX checksum bytes for a message body (class, id, length, payload)."""
+    a = b = 0
+    for byte in body:
+        a = (a + byte) & 255
+        b = (b + a) & 255
+    return bytes((a, b))
+
+
+class SerialSpeedTests(unittest.TestCase):
+    def test_the_speed_message_is_a_valid_port_setting(self):
+        for speed in (9600, 38400, 115200):
+            result = subprocess.run(
+                ["bash", "-c", f'source "{SCRIPT}"; printf "$(prt_message {speed})"'],
+                capture_output=True, check=True,
+                env={**os.environ, "TIMESERVER_TUNE_LIBRARY": "1"})
+            raw = result.stdout
+            self.assertEqual(raw[:6], bytes.fromhex("b56206001400"))      # CFG-PRT, 20 bytes
+            port, _, _, mode, baud, protocols_in, protocols_out, _, _ = struct.unpack(
+                "<BBHIIHHHH", raw[6:26])
+            self.assertEqual((port, mode, baud), (1, 0x8D0, speed))        # UART 1, 8N1
+            self.assertEqual(protocols_in & 1, 1)                          # still takes UBX
+            self.assertEqual(protocols_out & 3, 3)                         # sends UBX and NMEA
+            self.assertEqual(raw[26:], checksum(raw[2:26]))
+        # The message u-blox's own tool sends for 115200.
+        self.assertTrue(raw.hex().endswith("c07e"))
+
+    def test_speed_follows_gpsd_settings(self):
+        with tempfile.TemporaryDirectory() as d:
+            defaults = Path(d) / "gpsd"
+            defaults.write_text('DEVICES="/dev/serial0"\nGPSD_OPTIONS="-n -G -s 38400"\n')
+            self.assertEqual(tune("gps_speed_wanted", GPSD_DEFAULTS=str(defaults)), (0, "38400"))
+            self.assertEqual(
+                tune("gps_speed_wanted", GPSD_DEFAULTS=str(defaults), GPS_BAUD="9600"),
+                (0, "9600"))
+            defaults.write_text('GPSD_OPTIONS="--speed=57600 -n"\n')
+            self.assertEqual(tune("gps_speed_wanted", GPSD_DEFAULTS=str(defaults)), (0, "57600"))
+            defaults.write_text('GPSD_OPTIONS="-n -G"\n')
+            self.assertEqual(tune("gps_speed_wanted", GPSD_DEFAULTS=str(defaults)), (0, "115200"))
+            self.assertEqual(
+                tune("gps_speed_wanted", GPSD_DEFAULTS=str(Path(d) / "none")), (0, "115200"))
+
+    def test_the_repo_tells_gpsd_the_speed_chrony_was_measured_at(self):
+        # gpsd's own search for the speed failed after a reboot (2 Dec 2026),
+        # so the repo's settings must give it one; chrony.conf's NMEA offset
+        # is the delay measured at 115200.
+        self.assertEqual(
+            tune("gps_speed_wanted", GPSD_DEFAULTS=str(ROOT / "etc/default/gpsd"), GPS_BAUD=""),
+            (0, "115200"))
+        self.assertIn("-s 115200", (ROOT / "etc/default/gpsd").read_text())
+        self.assertIn("115200 baud", (ROOT / "etc/chrony/chrony.conf").read_text())
+
+    def test_sending_the_speed_frees_the_port_and_tries_the_other_speeds(self):
+        with tempfile.TemporaryDirectory() as d:
+            log, device, tools = Path(d) / "log", Path(d) / "serial", Path(d) / "bin"
+            tools.mkdir()
+            for name in ("systemctl", "stty"):
+                (tools / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n')
+                (tools / name).chmod(0o755)
+            (tools / "sleep").write_text("#!/bin/sh\n")
+            (tools / "sleep").chmod(0o755)
+            code, _ = tune(f'send_gps_speed 115200 "{device}"',
+                           PATH=f'{tools}:{os.environ["PATH"]}')
+            self.assertEqual(code, 0)
+            calls = log.read_text().splitlines()
+            self.assertEqual(calls[0], "systemctl stop gpsd.socket gpsd.service")
+            self.assertEqual(calls[-1], "systemctl start gpsd.socket gpsd.service")
+            speeds = [line.split()[4] for line in calls[1:-1]]
+            self.assertEqual(speeds[0], "9600")            # the factory speed first
+            self.assertIn("38400", speeds)                 # a u-blox 9's factory speed
+            self.assertNotIn("115200", speeds)             # no point at the speed asked for
+            self.assertEqual(device.read_bytes().hex()[-4:], "c07e")
 
 
 if __name__ == "__main__":

@@ -92,10 +92,12 @@ cat /proc/interrupts | grep pps   # Should show pps@12.-1 with rising counter
 START_DAEMON="true"
 USBAUTO="true"
 DEVICES="/dev/serial0 /dev/pps0"
-GPSD_OPTIONS="-n -G"
+GPSD_OPTIONS="-n -G -s 115200"
 ```
 
 The `-n` flag makes gpsd read continuously without waiting for a client, which chrony needs. The `-G` flag makes gpsd listen on all network interfaces instead of only localhost; remove it unless other machines need to read your GPS (it also exposes your position to them).
+
+The `-s 115200` gives gpsd the receiver's serial speed. Without it gpsd searches for the speed, starting at 9600, and with this receiver at 115200 the search can fail every time: after one reboot gpsd never found the GPS and the server ran on internet time until it was noticed. A new receiver talks at 9600, so gpsd will not hear it until the tuning service (section 10) has switched it to 115200, which it does about a minute after its first start. To use another speed, change the number here; the tuning service reads it from this file.
 
 Add a udev rule so PPS devices are readable without root (handy for `ppstest`):
 
@@ -250,7 +252,7 @@ ssh root@host bash /tmp/convert-to-chrony.sh
 - sets the CPU governor to `performance`;
 - moves every movable interrupt (network, SD card, Wi-Fi, serial) to CPUs 1-2, leaving CPU 0 to the PPS interrupt, which Linux will not move;
 - sets the u-blox receiver's dynamic model to stationary;
-- sets the receiver's serial port to 115200 baud, so each second's NMEA arrives sooner (gpsd follows the change by itself);
+- sets the receiver's serial port to 115200 baud, the speed gpsd is given in `/etc/default/gpsd`, so each second's NMEA arrives sooner. If gpsd cannot hear the receiver after a minute (a new one, or one that lost its settings, talks at its factory speed), the script sends it the speed on the serial port directly;
 - sets the receiver's pulse rate to the `rate` on the PPS line of `chrony.conf` (ten a second in this repository's config; one if the line has no `rate`).
 
 The model and the speed are also saved in the receiver's battery-backed memory (`ubxtool -p SAVE`), but that memory does not survive a long power cut, so the script sends them again at every boot. The pulse rate is deliberately not saved: a receiver that lost power wakes at one pulse a second, which chrony accepts at any `rate`. The reverse is not safe. If you lower `rate` in `chrony.conf`, apply it with `install.sh --configs`, which stops chrony while the receiver changes rate; chrony running with fewer pulses expected than the receiver sends takes one of the extra pulses for the top of the second and is 0.1 s wrong.

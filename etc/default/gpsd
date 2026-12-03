@@ -9,4 +9,8 @@ DEVICES="/dev/serial0 /dev/pps0"
 # Other options you want to pass to gpsd
 # -n: poll the GPS without waiting for a client (chrony reads SHM)
 # -G: listen on all interfaces, not just loopback
-GPSD_OPTIONS="-n -G"
+# -s 115200: the GPS's serial speed. Without it gpsd searches for the speed,
+#     starting at 9600, and on this receiver the search can fail for good
+#     (it did after a reboot: no GPS time for half a day). timeserver-tune
+#     reads this number and sets the GPS to it, so change it only here.
+GPSD_OPTIONS="-n -G -s 115200"
