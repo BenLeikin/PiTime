@@ -1210,12 +1210,36 @@ def get_system_info():
     }
 
 
-def compute_health(tracking, sources, gps, expiries=None):
+# The self-check (usr/local/sbin/timeserver-selfcheck) leaves what it found
+# here every five minutes. The health report passes on the problems it finds
+# that the dashboard cannot see for itself.
+SELFCHECK_STATE = "/run/timeserver-selfcheck/state.json"
+SELFCHECK_PASSED_ON = ("antenna-moved",)
+SELFCHECK_STALE_S = 20 * 60   # four missed runs: the self-check is not running
+
+
+def get_selfcheck_warnings(path=SELFCHECK_STATE, now=None):
+    """The self-check's problems the health report passes on, as sentences."""
+    try:
+        with open(path) as f:
+            state = json.load(f)
+        checked = float(state["checked"])
+        problems = dict(state.get("problems") or {})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return []
+    if (time.time() if now is None else now) - checked > SELFCHECK_STALE_S:
+        return []
+    texts = [str(problems[key]) for key in SELFCHECK_PASSED_ON if key in problems]
+    return [text[:1].upper() + text[1:] for text in texts]
+
+
+def compute_health(tracking, sources, gps, expiries=None, warnings=()):
     """Overall status and the reasons for it.
 
     OK: disciplined by GPS as designed. DEGRADED: still serving time, but
     something is off (no GPS fix, internet time only, a silent source, a
-    certificate or leap-second table close to expiring). FAULT: chrony has no
+    certificate or leap-second table close to expiring, a warning from the
+    self-check such as a moved antenna). FAULT: chrony has no
     synchronised source at all.
     """
     issues = []
@@ -1263,6 +1287,10 @@ def compute_health(tracking, sources, gps, expiries=None):
         days = item["days"]
         issues.append(f"{names.get(key, key)} expired {-days} days ago" if days < 0
                       else f"{names.get(key, key)} expires in {days} days")
+        if status == "OK":
+            status = "DEGRADED"
+    for warning in warnings:
+        issues.append(warning)
         if status == "OK":
             status = "DEGRADED"
     return {"status": status, "issues": issues}
@@ -1337,12 +1365,13 @@ def get_all_data():
         "pps_history": lambda: PPS_SAMPLER.history(CONFIG["pps_refid"]),
         "system":      get_system_info,
         "expiries":    get_expiries,
+        "selfcheck":   get_selfcheck_warnings,
     }
     futures = {name: _COLLECT_POOL.submit(fn) for name, fn in jobs.items()}
     data = {name: future.result() for name, future in futures.items()}
     data["sync"] = SYNC.note(data["tracking"], CONFIG["pps_refid"], data["sources"])
     data["health"] = compute_health(data["tracking"], data["sources"], data["gps"],
-                                    data["expiries"])
+                                    data["expiries"], data.pop("selfcheck"))
     data["tai_minus_utc"] = tai_minus_utc()
     # The name clients should use for this server, if the site gave one.
     data["ntp_name"] = CONFIG.get("ntp_name")

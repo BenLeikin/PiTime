@@ -1005,6 +1005,26 @@ class HealthTests(unittest.TestCase):
         self.assertIn("No synced source", health["issues"])
 
 
+    def test_a_moved_antenna_from_the_self_check_is_passed_on(self):
+        sources = [{"name": "PPS", "state": "synced", "reach": "377"}]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            moved = "the GPS puts the antenna 3.0 km from where it has been (moved, or a false signal?)"
+            path.write_text(json.dumps({"checked": 1000.0, "problems": {
+                "antenna-moved": moved, "no-fix": "the GPS has no fix"}}))
+            warnings = cd.get_selfcheck_warnings(str(path), now=1300.0)
+            self.assertEqual(warnings, ["T" + moved[1:]])
+            health = cd.compute_health(self.TRACKING, sources, self.GPS, None, warnings)
+            self.assertEqual(health["status"], "DEGRADED")
+            self.assertEqual(health["issues"], warnings)
+            # A self-check that stopped running says nothing any more.
+            self.assertEqual(cd.get_selfcheck_warnings(str(path), now=1000.0 + 3600), [])
+            for text in ("", "[]", '{"problems": {}}'):
+                path.write_text(text)
+                self.assertEqual(cd.get_selfcheck_warnings(str(path), now=1300.0), [])
+        self.assertEqual(cd.get_selfcheck_warnings(str(Path("/nonexistent/state.json"))), [])
+
+
 class SourceStateTests(unittest.TestCase):
     def test_silent_noselect_source_is_unreachable(self):
         # selectdata keeps saying N for a noselect refclock that has gone quiet.

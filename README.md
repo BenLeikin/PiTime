@@ -290,6 +290,7 @@ with the mildest thing that can work:
 | GPS and pulses fine, but chrony has not used them for half an hour | restarts chrony |
 | chrony or the dashboard running but not answering | restarts it |
 | no fix, no pulses, under-voltage, disk nearly full | reports it: these need a person |
+| the GPS puts the antenna more than 100 m from where it has been | reports it, and the dashboard's health report turns DEGRADED |
 
 It never reboots the Pi and never changes a config file. It is slow on
 purpose: most problems must last two runs before a repair, each repair is
@@ -300,6 +301,20 @@ something changes, so a healthy server writes nothing:
 ```bash
 sudo timeserver-selfcheck --show          # what it sees now; changes nothing
 journalctl -u timeserver-selfcheck        # problems, repairs and recoveries
+```
+
+The antenna check learns where the antenna is from its first hour of fixes
+and keeps that in `/var/lib/timeserver-selfcheck/`. A fix more than 100 m away
+means the antenna was moved, or a false GPS signal is placing it elsewhere.
+The time itself does not suffer from a move, because this receiver works out
+its position afresh, so the check only reports. It passes the warning to the
+dashboard's health report, and from there to the monitor's webhook. It catches
+a moved antenna and crude spoofing only: a replayed or delayed signal from the
+right place passes. After moving the antenna on purpose, have it learn the new
+place:
+
+```bash
+sudo timeserver-selfcheck --new-position
 ```
 
 Because it starts whatever it finds stopped, pause it before stopping a

@@ -11,12 +11,23 @@ from the GPS to the dashboard:
   chrony     it answers, and it is synchronised to the pulses
   dashboard  it answers
   board      the power supply is not sagging, the disk is not full
+  antenna    the GPS puts it where it has always been
 
 and repairs with the mildest thing that can work: start a stopped service, run
 the boot tuning again (which also sets the GPS's serial speed and pulse rate),
 restart chrony or the dashboard. It never reboots the Pi and never touches a
 config file. What it cannot repair (no sky view, wiring, power) it only
 reports.
+
+The antenna check learns where the antenna is over its first hour (one 3D fix
+a run, all within MOVED_M of each other) and keeps that in POSITION_PATH, the
+one file it writes to disk. A 3D fix more than MOVED_M from there is reported:
+the antenna was moved, or a false GPS signal is placing it elsewhere. The time
+does not suffer from a move (this receiver works its position out afresh), so
+it only reports; the dashboard's health report passes it on. After moving the
+antenna on purpose:
+
+  timeserver-selfcheck --new-position   forget it, and learn it again
 
 It is deliberately slow to act. A problem must last (COUNTS below) before it
 is repaired, each repair is tried at most three times in six hours and never
@@ -30,6 +41,7 @@ to the next run. The journal gets a line only when something changes:
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -38,6 +50,9 @@ import time
 import urllib.request
 
 STATE_PATH = os.environ.get("SELFCHECK_STATE", "/run/timeserver-selfcheck/state.json")
+# Kept on disk: a reboot must not make a moved antenna's new place the norm.
+POSITION_PATH = os.environ.get("SELFCHECK_POSITION",
+                               "/var/lib/timeserver-selfcheck/position.json")
 CHRONY_CONF = os.environ.get("CHRONY_CONF", "/etc/chrony/chrony.conf")
 DASHBOARD_UNIT = "/etc/systemd/system/chrony-webpage.service"
 PPS_ASSERT = "/sys/class/pps/pps0/assert"
@@ -60,6 +75,12 @@ TRIES = 3                 # tries of one repair ...
 TRIES_WINDOW_S = 6 * 3600  # ... in this long
 TRIES_GAP_S = 600         # and at least this long apart
 KEEP_ACTIONS = 20         # repairs remembered in the state file
+# The GT-U7 in its stationary model holds its position to within a few metres
+# (eph about 2 m; nothing moved in 2.5 minutes of fixes, 4 Dec 2026). A move
+# smaller than this is not reported; a spoofer's position is usually far off.
+MOVED_M = 100
+LEARN_RUNS = 12           # fixes, one a run, that make the learned position
+EARTH_RADIUS_M = 6371000
 
 REPAIRS = {
     "retune": [["systemctl", "restart", TUNE]],
@@ -138,7 +159,7 @@ def pulses_seen(path=PPS_ASSERT, over_s=2.0):
 
 def gps_report(text):
     """What gpsd says: is a receiver recognised, and its fix (0 none, 2, 3)."""
-    recognised, mode = False, None
+    recognised, mode, position = False, None, None
     for line in (text or "").splitlines():
         try:
             item = json.loads(line)
@@ -149,7 +170,80 @@ def gps_report(text):
                              for d in item.get("devices", []))
         elif item.get("class") == "TPV" and "mode" in item:
             mode = item["mode"]
-    return {"answers": bool(text), "recognised": recognised, "mode": mode}
+            if mode == 3 and isinstance(item.get("lat"), (int, float)) \
+                    and isinstance(item.get("lon"), (int, float)):
+                position = [item["lat"], item["lon"]]
+    return {"answers": bool(text), "recognised": recognised, "mode": mode,
+            "position": position if mode == 3 else None}
+
+
+def distance_m(a, b):
+    """Metres along the ground between two [lat, lon] places."""
+    lat1, lat2 = math.radians(a[0]), math.radians(b[0])
+    dlat, dlon = lat2 - lat1, math.radians(b[1] - a[1])
+    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
+
+
+def middle(places):
+    """The average of [lat, lon] places close together, across the 180th meridian too."""
+    lat0, lon0 = places[0]
+    lat = sum(p[0] for p in places) / len(places)
+    lon = lon0 + sum((p[1] - lon0 + 180) % 360 - 180 for p in places) / len(places)
+    return [lat, (lon + 180) % 360 - 180]
+
+
+def far(metres):
+    """A distance in words, rounded so it stays the same from run to run."""
+    if metres >= 10000:
+        return f"{metres / 1000:.0f} km"
+    if metres >= 1000:
+        return f"{metres / 1000:.1f} km"
+    return f"{round(metres, -1):.0f} m"
+
+
+def load_position(path=None):
+    """The learned [lat, lon], or None if none is learned (or the file is bad)."""
+    try:
+        with open(path or POSITION_PATH) as f:
+            place = json.load(f).get("position")
+        lat, lon = float(place[0]), float(place[1])
+    except (OSError, ValueError, TypeError, AttributeError, IndexError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return [lat, lon]
+
+
+def save_position(place, now, path=None):
+    """Keep the learned position. True if it was written."""
+    path = path or POSITION_PATH
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump({"position": place, "learned": now}, f)
+        os.chmod(path + ".tmp", 0o600)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        say(f"could not save {path}: {e}", level=4)
+        return False
+    return True
+
+
+def learn(learning, place):
+    """One run's step in learning the position: (fixes so far, the position or None).
+
+    A fix far from the others starts the learning again from that fix.
+    """
+    fixes = list(learning or [])
+    if place is None:
+        return fixes, None
+    if fixes and distance_m(middle(fixes), place) > MOVED_M:
+        fixes = []
+    fixes.append(place)
+    if len(fixes) >= LEARN_RUNS:
+        return [], middle(fixes)
+    return fixes, None
 
 
 def chrony_report(sources_csv):
@@ -198,6 +292,7 @@ def gather():
             facts["services"][unit] = unit_state(unit)
     facts["tune_wanted"] = unit_state(TUNE, "is-enabled") == "enabled"
     facts["gps"] = gps_report(run(["gpspipe", "-w", "-n", "10"], timeout=8) or "")
+    facts["home"] = load_position()
     facts["pulses_expected"] = pulses_expected(read(CHRONY_CONF))
     facts["pulses_seen"] = pulses_seen()
     facts["chrony"] = chrony_report(run(["chronyc", "-c", "sources"]))
@@ -248,6 +343,13 @@ def diagnose(facts):
             add("no-fix", "the GPS has no fix (sky view, antenna, cable?)")
         else:
             gps_ok = True
+
+    home, place = facts.get("home"), gps.get("position")
+    if gps_ok and home and place:
+        moved = distance_m(home, place)
+        if moved > MOVED_M:
+            add("antenna-moved", f"the GPS puts the antenna {far(moved)} from where it has"
+                                 " been (moved, or a false signal?)")
 
     if facts["tune_wanted"] and facts["tune"] in ("failed", "inactive"):
         add("tune-failed", f"the boot tuning did not finish ({facts['tune']})", "retune")
@@ -393,7 +495,7 @@ def say(text, level=5):
     print(f"<{level}>timeserver-selfcheck: {text}", file=sys.stderr, flush=True)
 
 
-def show(facts, problems):
+def show(facts, problems, learning=()):
     """Print what was found, for --show."""
     services = ", ".join(f"{unit.removesuffix('.service')} {state}"
                          for unit, state in facts["services"].items())
@@ -409,6 +511,14 @@ def show(facts, problems):
     print(f"dashboard  {'answers' if facts['dashboard'] else 'no answer'}")
     print(f"board      throttled flags {facts['throttled']:#x},"
           f" disk {facts['disk_free'] * 100:.0f}% free")
+    home, place = facts.get("home"), gps.get("position")
+    if home is None:
+        print(f"antenna    learning where it is ({len(learning)} of {LEARN_RUNS} fixes)")
+    elif place is None:
+        print("antenna    no 3D fix to compare with where it has been")
+    else:
+        print(f"antenna    {far(distance_m(home, place))} from where it has been"
+              f" (reported beyond {MOVED_M} m)")
     if not problems:
         print("\nNothing wrong.")
     for problem in problems:
@@ -416,21 +526,51 @@ def show(facts, problems):
         print(f"\nPROBLEM  {problem['text']}\n         repair: {repair}")
 
 
+def forget_position():
+    """--new-position: forget the learned position, so the next runs learn it again."""
+    try:
+        os.remove(POSITION_PATH)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print(f"could not remove {POSITION_PATH}: {e}", file=sys.stderr)
+        return 1
+    state = load_state(STATE_PATH)
+    if state.pop("learning", None) is not None:
+        save_state(STATE_PATH, state)
+    say("forgot where the antenna was; learning it again over the next hour")
+    print(f"Forgot where the antenna was. The next {LEARN_RUNS} runs (an hour) learn it again.")
+    return 0
+
+
 def main(argv=None):
     """Look, decide, repair, remember."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--show", action="store_true",
                         help="print what it sees and would repair; change nothing")
+    parser.add_argument("--new-position", action="store_true",
+                        help="forget where the antenna was, after moving it on purpose,"
+                             " and learn it again over the next hour")
     args = parser.parse_args(argv)
+
+    if args.new_position:
+        return forget_position()
 
     facts = gather()
     problems = diagnose(facts)
+    state = load_state(STATE_PATH)
     if args.show:
-        show(facts, problems)
+        show(facts, problems, state.get("learning") or ())
         return 1 if problems else 0
 
-    state = load_state(STATE_PATH)
+    learning = state.get("learning")
     lines, repairs = decide(problems, state, time.time())
+    if facts["home"] is None:
+        fixes, place = learn(learning, facts["gps"]["position"])
+        if place and save_position(place, time.time()):
+            lines.append("learned where the antenna is; a move of more than"
+                         f" {MOVED_M} m will be reported")
+        state["learning"] = fixes
     for line in lines:
         say(line)
     actions = state["actions"]

@@ -15,10 +15,14 @@ Nice=10
 CPUAffinity=1 2
 
 # It runs systemctl as root, so it is not confined much; it writes only its
-# own state, in memory, which the dashboard may read.
+# own state, in memory, which the dashboard may read, and the learned antenna
+# position on disk.
 RuntimeDirectory=timeserver-selfcheck
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+# Where the antenna was learned to be: written once, read every run.
+StateDirectory=timeserver-selfcheck
+StateDirectoryMode=0700
 ProtectSystem=strict
 # chronyc makes its socket next to chrony's.
 ReadWritePaths=-/run/chrony

@@ -225,12 +225,13 @@ class ReadingTests(unittest.TestCase):
             '{"class":"TPV","device":"/dev/serial0","mode":3,"time":"2026-12-03T01:41:57.000Z"}',
         ])
         self.assertEqual(sc.gps_report(seen),
-                         {"answers": True, "recognised": True, "mode": 3})
+                         {"answers": True, "recognised": True, "mode": 3, "position": None})
         # What gpsd said on 2 Dec 2026: the serial device without a driver.
         unseen = ('{"class":"DEVICES","devices":[{"class":"DEVICE","path":"/dev/serial0",'
                   '"bps":9600},{"class":"DEVICE","path":"/dev/pps0","driver":"PPS"}]}')
         self.assertEqual(sc.gps_report(unseen),
-                         {"answers": True, "recognised": False, "mode": None})
+                         {"answers": True, "recognised": False, "mode": None,
+                          "position": None})
         self.assertFalse(sc.gps_report("")["answers"])
 
     def test_chrony_report(self):
@@ -247,6 +248,111 @@ class ReadingTests(unittest.TestCase):
         self.assertIsNone(sc.dashboard_port(""))
 
 
+HOME = [45.0, -122.0]
+
+
+def metres_north(place, metres):
+    """A place this many metres north of another."""
+    return [place[0] + metres / 111195.0, place[1]]
+
+
+class AntennaTests(unittest.TestCase):
+    def test_a_fix_where_it_has_always_been_is_fine(self):
+        self.assertEqual(found(home=HOME, gps={"position": metres_north(HOME, 30)}), {})
+
+    def test_a_fix_far_from_where_it_has_been_is_reported_and_not_repaired(self):
+        facts = healthy(home=HOME, gps={"position": metres_north(HOME, 1234)})
+        problem, = sc.diagnose(facts)
+        self.assertEqual(problem["key"], "antenna-moved")
+        self.assertIsNone(problem["repair"])
+        self.assertEqual(problem["text"], "the GPS puts the antenna 1.2 km from where it"
+                                          " has been (moved, or a false signal?)")
+
+    def test_nothing_is_compared_without_a_learned_place_or_a_3d_fix(self):
+        far_away = metres_north(HOME, 5000)
+        self.assertEqual(found(gps={"position": far_away}), {})
+        self.assertEqual(found(home=HOME, gps={"position": None}), {})
+        self.assertNotIn("antenna-moved",
+                         found(home=HOME, gps={"mode": 1, "position": far_away},
+                               chrony={"on_pps": False}))
+
+    def test_distances(self):
+        self.assertAlmostEqual(sc.distance_m(HOME, metres_north(HOME, 1000)), 1000, delta=1)
+        # Across the 180th meridian: 0.002 degrees of longitude at the equator.
+        self.assertAlmostEqual(sc.distance_m([0, 179.999], [0, -179.999]), 222, delta=1)
+        self.assertEqual(sc.middle([[0, 179.999], [0, -179.999]]), [0, -180.0])
+        self.assertEqual([sc.far(m) for m in (104, 1234, 56789)], ["100 m", "1.2 km", "57 km"])
+
+    def test_the_place_is_learned_from_an_hour_of_fixes_that_agree(self):
+        fixes, place = [], None
+        for i in range(sc.LEARN_RUNS):
+            self.assertIsNone(place)
+            fixes, place = sc.learn(fixes, metres_north(HOME, i % 3))
+        self.assertEqual(fixes, [])
+        self.assertLess(sc.distance_m(place, HOME), 2)
+
+    def test_a_fix_that_disagrees_starts_the_learning_again(self):
+        fixes, _ = sc.learn([HOME] * 5, metres_north(HOME, 500))
+        self.assertEqual(fixes, [metres_north(HOME, 500)])
+        fixes, _ = sc.learn([HOME] * 5, None)       # no fix this run: nothing counted
+        self.assertEqual(len(fixes), 5)
+
+    def test_gpsd_report_gives_the_position_of_a_3d_fix_only(self):
+        tpv = '{"class":"TPV","mode":%d,"lat":45.5,"lon":-122.6}'
+        self.assertEqual(sc.gps_report(tpv % 3)["position"], [45.5, -122.6])
+        self.assertIsNone(sc.gps_report(tpv % 2)["position"])
+        self.assertIsNone(sc.gps_report((tpv % 3) + "\n" + (tpv % 2))["position"])
+
+    def test_runs_learn_keep_and_compare_the_place(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(sc, "STATE_PATH", str(Path(d) / "run" / "state.json")), \
+                mock.patch.object(sc, "POSITION_PATH", str(Path(d) / "lib" / "position.json")), \
+                mock.patch.object(sc, "say") as said:
+            def run_at(place):
+                with mock.patch.object(sc, "gather", lambda: healthy(
+                        home=sc.load_position(), gps={"position": place})):
+                    sc.main([])
+                return [c.args[0] for c in said.call_args_list[-3:]]
+
+            for _ in range(sc.LEARN_RUNS - 1):
+                run_at(HOME)
+            self.assertIsNone(sc.load_position())
+            self.assertEqual(said.call_count, 0)
+            self.assertEqual(len(sc.load_state(sc.STATE_PATH)["learning"]), sc.LEARN_RUNS - 1)
+            run_at(HOME)
+            self.assertEqual(sc.load_position(), HOME)
+            self.assertIn("learned where the antenna is", said.call_args.args[0])
+
+            # Moved 3 km: reported once, and not learned as the new normal.
+            moved = metres_north(HOME, 3000)
+            run_at(moved)
+            self.assertEqual(said.call_args.args[0],
+                             "problem: the GPS puts the antenna 3.0 km from where it has"
+                             " been (moved, or a false signal?) - nothing I can repair")
+            calls = said.call_count
+            run_at(moved)
+            self.assertEqual(said.call_count, calls)
+            self.assertEqual(sc.load_position(), HOME)
+
+            # Moved on purpose: forget it, and the new place is learned.
+            with mock.patch("builtins.print"):
+                self.assertEqual(sc.main(["--new-position"]), 0)
+            self.assertIsNone(sc.load_position())
+            for _ in range(sc.LEARN_RUNS):
+                run_at(moved)
+            self.assertLess(sc.distance_m(sc.load_position(), moved), 1)
+
+    def test_a_bad_position_file_counts_as_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "position.json"
+            for text in ("", "[]", '{"position": [99, 0]}', '{"position": "here"}'):
+                path.write_text(text)
+                self.assertIsNone(sc.load_position(str(path)))
+            self.assertTrue(sc.save_position(HOME, 1000.0, str(path)))
+            self.assertEqual(sc.load_position(str(path)), HOME)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+
 class UnitTests(unittest.TestCase):
     def test_the_timer_runs_the_check_and_waits_for_the_boot_tuning(self):
         timer = (ROOT / "systemd/timeserver-selfcheck.timer").read_text()
@@ -257,6 +363,11 @@ class UnitTests(unittest.TestCase):
         tune = (ROOT / "systemd/timeserver-tune.service").read_text()
         self.assertIn("TimeoutStartSec=6min", tune)
         self.assertIn("TimeoutStartSec=12min", service)
+
+    def test_the_learned_position_is_kept_where_the_unit_lets_it_write(self):
+        service = (ROOT / "systemd/timeserver-selfcheck.service").read_text()
+        self.assertIn("StateDirectory=timeserver-selfcheck", service)
+        self.assertTrue(sc.POSITION_PATH.startswith("/var/lib/timeserver-selfcheck/"))
 
 
 if __name__ == "__main__":
