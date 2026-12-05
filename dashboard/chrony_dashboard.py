@@ -23,6 +23,7 @@ import contextlib
 import signal
 import socket
 import sqlite3
+import struct
 import os
 import time
 import hashlib
@@ -334,6 +335,79 @@ TRACKING_UNKNOWN = {
 }
 
 
+# chronyd's command socket, the one chronyc uses. chronyc prints frequencies
+# to 3 decimals of a ppm, so a well-locked clock's residual frequency and skew
+# read 0.000; chronyd sends them at full precision, so they are read here.
+CHRONYD_SOCKET = "/run/chrony/chronyd.sock"
+CMDMON_VERSION = 6        # chrony 2.2 and later
+CMDMON_REQUEST, CMDMON_REPLY = 1, 2
+REQ_TRACKING, RPY_TRACKING = 33, 5
+CMDMON_HEADER = struct.Struct(">BBBBHHIII")      # a request's header
+CMDMON_REPLY_HEADER = struct.Struct(">BBBBHHHHHHIII")
+TRACKING_LENGTH = 104     # bytes in a tracking reply; a request must be as long
+
+
+def chrony_float(word):
+    """A number in chronyd's own 32-bit format: a 7-bit exponent, then a
+    25-bit coefficient, both signed."""
+    exponent, coefficient = word >> 25, word & 0x1FFFFFF
+    if exponent >= 64:
+        exponent -= 128
+    if coefficient >= 1 << 24:
+        coefficient -= 1 << 25
+    return coefficient * math.ldexp(1.0, exponent - 25)
+
+
+def chronyd_tracking(path=None, timeout=1.0):
+    """The tracking report straight from chronyd: {"frequency_ppm",
+    "residual_freq_ppm", "skew_ppm"} at full precision, or None if chronyd
+    did not answer as expected."""
+    path = path or CHRONYD_SOCKET
+    sequence = int.from_bytes(os.urandom(4), "big")
+    request = CMDMON_HEADER.pack(CMDMON_VERSION, CMDMON_REQUEST, 0, 0, REQ_TRACKING, 0,
+                                 sequence, 0, 0)
+    request += bytes(TRACKING_LENGTH - len(request))
+    # Our end of the conversation, next to chronyd's socket as chronyc makes it.
+    mine = os.path.join(os.path.dirname(path),
+                        f"dashboard.{os.getpid()}.{threading.get_ident()}.sock")
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(mine)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            try:
+                s.bind(mine)
+                s.settimeout(timeout)
+                s.connect(path)
+                s.send(request)
+                reply = s.recv(1024)
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(mine)
+    except OSError:
+        return None
+    if len(reply) < TRACKING_LENGTH:
+        return None
+    (version, kind, _, _, command, answer, status,
+     _, _, _, seq, _, _) = CMDMON_REPLY_HEADER.unpack_from(reply)
+    if (version, kind, command, answer, status, seq) != (
+            CMDMON_VERSION, CMDMON_REPLY, REQ_TRACKING, RPY_TRACKING, 0, sequence):
+        return None
+    # After the header: reference id, address, stratum, leap, reference time
+    # (40 bytes), then nine numbers, of which these three are the 4th to 6th.
+    frequency, residual, skew = (chrony_float(w) for w in
+                                 struct.unpack_from(">3I", reply, CMDMON_REPLY_HEADER.size + 52))
+    return {"frequency_ppm": frequency, "residual_freq_ppm": residual, "skew_ppm": skew}
+
+
+def ppm_words(value, signed=False):
+    """A frequency in ppm with the 3 decimals chronyc shows, or more for a
+    small one to keep two significant figures: 0.0031 ppm, -0.000096 ppm."""
+    decimals = 3
+    if value:
+        decimals = max(3, min(9, 1 - math.floor(math.log10(abs(value)))))
+    return f"{value:{'+' if signed else ''}.{decimals}f} ppm"
+
+
 def parse_tracking():
     """chronyd's synchronisation state, from `chronyc tracking`.
 
@@ -355,6 +429,12 @@ def parse_tracking():
         return dict(TRACKING_UNKNOWN)
     (ref_time, system_time, last_offset, rms_offset, frequency, residual,
      skew, root_delay, root_dispersion, interval) = numbers
+    residual_text, skew_text = f"{residual:+.3f} ppm", f"{skew:.3f} ppm"
+    precise = chronyd_tracking()
+    # The same report read a moment apart: it must agree with chronyc's.
+    if precise and abs(precise["frequency_ppm"] - frequency) < 0.01:
+        residual, skew = precise["residual_freq_ppm"], precise["skew_ppm"]
+        residual_text, skew_text = ppm_words(residual, signed=True), ppm_words(skew)
     return {
         "reference_id":    f"{row[0]} ({row[1]})",
         "stratum":         row[2],
@@ -365,8 +445,8 @@ def parse_tracking():
         "last_offset":     f"{last_offset:+.9f} seconds",
         "rms_offset":      f"{rms_offset:.9f} seconds",
         "freq_error":      f"{abs(frequency):.3f} ppm {'fast' if frequency > 0 else 'slow'}",
-        "residual_freq":   f"{residual:+.3f} ppm",
-        "skew":            f"{skew:.3f} ppm",
+        "residual_freq":   residual_text,
+        "skew":            skew_text,
         "root_delay":      f"{root_delay:.9f} seconds",
         "root_dispersion": f"{root_dispersion:.9f} seconds",
         "update_interval": f"{interval:.1f} seconds",

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import importlib.util
 import json
 import re
+import shutil
 import math
 import os
 import socket
@@ -122,7 +123,112 @@ SERVERSTATS_CSV = "50,0,21419,0,0,0,0,11,0,0,0\n"
 ACTIVITY_CSV = "5,0,0,0,6\n"
 
 
+def chrony_word(value):
+    """A number in chronyd's 32-bit format (coefficient * 2**(exponent - 25)),
+    made the way chronyd makes it."""
+    fraction, power = math.frexp(value)
+    coefficient, exponent = round(fraction * (1 << 24)), power + 1
+    return ((exponent & 0x7F) << 25) | (coefficient & 0x1FFFFFF)
+
+
+class FakeChronyd:
+    """chronyd's command socket in a temporary folder, answering one tracking
+    request with these frequency, residual and skew words."""
+
+    def __init__(self, words, version=6):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "chronyd.sock")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind(self.path)
+        self.words, self.version, self.request = words, version, None
+        self.thread = threading.Thread(target=self._answer, daemon=True)
+        self.thread.start()
+
+    def _answer(self):
+        self.sock.settimeout(3)
+        try:
+            request, sender = self.sock.recvfrom(1024)
+        except OSError:
+            return
+        self.request = request
+        sequence = int.from_bytes(request[8:12], "big")
+        reply = cd.CMDMON_REPLY_HEADER.pack(self.version, 2, 0, 0, 33, 5, 0, 0, 0, 0,
+                                            sequence, 0, 0)
+        body = bytearray(76)
+        body[24:28] = (1).to_bytes(2, "big") + (0).to_bytes(2, "big")
+        for i, word in enumerate(self.words):
+            body[52 + 4 * i:56 + 4 * i] = word.to_bytes(4, "big")   # after the header
+        self.sock.sendto(reply + bytes(body), sender)
+
+    def close(self):
+        self.thread.join(timeout=3)
+        self.sock.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class ChronydSocketTests(unittest.TestCase):
+    # Read on the Pi, 5 Dec 2026: chronyc printed 8.498, -0.000 and 0.003.
+    FREQUENCY = chrony_word(8.49780464)
+    RESIDUAL = chrony_word(-9.59485842e-05)
+    SKEW = chrony_word(0.00309558352)
+
+    def test_chronyds_number_format(self):
+        self.assertAlmostEqual(cd.chrony_float(self.FREQUENCY), 8.4978, places=4)
+        self.assertAlmostEqual(cd.chrony_float(self.RESIDUAL), -0.0000959, places=7)
+        self.assertAlmostEqual(cd.chrony_float(self.SKEW), 0.0030956, places=7)
+        self.assertEqual(cd.chrony_float(0), 0.0)
+
+    def test_tracking_from_the_socket(self):
+        fake = FakeChronyd([self.FREQUENCY, self.RESIDUAL, self.SKEW])
+        try:
+            report = cd.chronyd_tracking(fake.path)
+            # Its own socket file, made beside chronyd's, is gone again.
+            self.assertEqual(os.listdir(fake.dir), ["chronyd.sock"])
+        finally:
+            fake.close()
+        self.assertEqual(len(fake.request), cd.TRACKING_LENGTH)   # padded as chronyd needs
+        self.assertAlmostEqual(report["frequency_ppm"], 8.4978, places=4)
+        self.assertAlmostEqual(report["residual_freq_ppm"], -0.0000959, places=7)
+        self.assertAlmostEqual(report["skew_ppm"], 0.0030956, places=7)
+
+    def test_a_reply_it_does_not_understand_is_ignored(self):
+        fake = FakeChronyd([self.FREQUENCY, self.RESIDUAL, self.SKEW], version=5)
+        try:
+            self.assertIsNone(cd.chronyd_tracking(fake.path))
+        finally:
+            fake.close()
+        self.assertIsNone(cd.chronyd_tracking("/nonexistent/chronyd.sock"))
+
+    def test_small_frequencies_keep_three_figures(self):
+        self.assertEqual(cd.ppm_words(-0.0000959485, signed=True), "-0.000096 ppm")
+        self.assertEqual(cd.ppm_words(0.00309558), "0.0031 ppm")
+        self.assertEqual(cd.ppm_words(0.030), "0.030 ppm")
+        self.assertEqual(cd.ppm_words(1.23456), "1.235 ppm")
+        self.assertEqual(cd.ppm_words(0.0, signed=True), "+0.000 ppm")
+
+    def test_tracking_uses_chronyds_precision_when_it_agrees(self):
+        precise = {"frequency_ppm": 8.7131, "residual_freq_ppm": -0.0000959,
+                   "skew_ppm": 0.0031}
+        with mock.patch.object(cd, "run", fake_run({"tracking": TRACKING_CSV})), \
+                mock.patch.object(cd, "chronyd_tracking", return_value=precise):
+            tracking = cd.parse_tracking()
+        self.assertEqual(tracking["residual_freq"], "-0.000096 ppm")
+        self.assertEqual(tracking["skew"], "0.0031 ppm")
+        self.assertEqual(tracking["skew_ppm"], 0.0031)
+        # A report that does not match chronyc's is not used.
+        with mock.patch.object(cd, "run", fake_run({"tracking": TRACKING_CSV})), \
+                mock.patch.object(cd, "chronyd_tracking",
+                                  return_value=dict(precise, frequency_ppm=-3.0)):
+            self.assertEqual(cd.parse_tracking()["skew"], "0.030 ppm")
+
+
 class TrackingTests(unittest.TestCase):
+    def setUp(self):
+        # chronyc's own figures only: no chronyd socket in these tests.
+        patcher = mock.patch.object(cd, "chronyd_tracking", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_csv_is_worded_as_chronyc_words_it(self):
         with mock.patch.object(cd, "run", fake_run({"tracking": TRACKING_CSV})):
             tracking = cd.parse_tracking()
