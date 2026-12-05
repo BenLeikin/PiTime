@@ -3,6 +3,7 @@
 import contextlib
 from datetime import UTC, datetime
 import importlib.util
+import ipaddress
 import json
 import re
 import shutil
@@ -131,36 +132,62 @@ def chrony_word(value):
     return ((exponent & 0x7F) << 25) | (coefficient & 0x1FFFFFF)
 
 
-class FakeChronyd:
-    """chronyd's command socket in a temporary folder, answering one tracking
-    request with these frequency, residual and skew words."""
+def tracking_reply(words):
+    """The contents of chronyd's tracking reply with these frequency,
+    residual and skew words."""
+    body = bytearray(76)
+    body[24:26] = (1).to_bytes(2, "big")                      # stratum
+    for i, word in enumerate(words):
+        body[52 + 4 * i:56 + 4 * i] = word.to_bytes(4, "big")
+    return (5, bytes(body))
 
-    def __init__(self, words, version=6):
+
+def sourcestats_reply(name, samples, freq, skew):
+    """The contents of chronyd's reply about one source."""
+    body = bytearray(56)
+    try:
+        address = ipaddress.ip_address(name)
+        body[4:4 + len(address.packed)] = address.packed
+        body[20:22] = (1 if address.version == 4 else 2).to_bytes(2, "big")
+    except ValueError:
+        body[0:4] = name.encode().ljust(4, b"\0")             # a refclock's refid
+    body[24:28] = samples.to_bytes(4, "big")
+    body[40:44] = chrony_word(freq).to_bytes(4, "big")
+    body[44:48] = chrony_word(skew).to_bytes(4, "big")
+    return (6, bytes(body))
+
+
+class FakeChronyd:
+    """chronyd's command socket in a temporary folder. answer(command, body)
+    gives (reply type, reply contents) for each request."""
+
+    def __init__(self, answer, version=6):
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, "chronyd.sock")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.sock.bind(self.path)
-        self.words, self.version, self.request = words, version, None
-        self.thread = threading.Thread(target=self._answer, daemon=True)
+        self.sock.settimeout(0.2)
+        self.answer, self.version, self.requests = answer, version, []
+        self.running = True
+        self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
-    def _answer(self):
-        self.sock.settimeout(3)
-        try:
-            request, sender = self.sock.recvfrom(1024)
-        except OSError:
-            return
-        self.request = request
-        sequence = int.from_bytes(request[8:12], "big")
-        reply = cd.CMDMON_REPLY_HEADER.pack(self.version, 2, 0, 0, 33, 5, 0, 0, 0, 0,
-                                            sequence, 0, 0)
-        body = bytearray(76)
-        body[24:28] = (1).to_bytes(2, "big") + (0).to_bytes(2, "big")
-        for i, word in enumerate(self.words):
-            body[52 + 4 * i:56 + 4 * i] = word.to_bytes(4, "big")   # after the header
-        self.sock.sendto(reply + bytes(body), sender)
+    def _serve(self):
+        while self.running:
+            try:
+                request, sender = self.sock.recvfrom(1024)
+            except OSError:
+                continue
+            self.requests.append(request)
+            command = int.from_bytes(request[4:6], "big")
+            sequence = int.from_bytes(request[8:12], "big")
+            kind, body = self.answer(command, request[cd.CMDMON_HEADER.size:])
+            header = cd.CMDMON_REPLY_HEADER.pack(self.version, 2, 0, 0, command, kind, 0,
+                                                 0, 0, 0, sequence, 0, 0)
+            self.sock.sendto(header + body, sender)
 
     def close(self):
+        self.running = False
         self.thread.join(timeout=3)
         self.sock.close()
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -179,20 +206,22 @@ class ChronydSocketTests(unittest.TestCase):
         self.assertEqual(cd.chrony_float(0), 0.0)
 
     def test_tracking_from_the_socket(self):
-        fake = FakeChronyd([self.FREQUENCY, self.RESIDUAL, self.SKEW])
+        words = [self.FREQUENCY, self.RESIDUAL, self.SKEW]
+        fake = FakeChronyd(lambda command, body: tracking_reply(words))
         try:
             report = cd.chronyd_tracking(fake.path)
             # Its own socket file, made beside chronyd's, is gone again.
             self.assertEqual(os.listdir(fake.dir), ["chronyd.sock"])
         finally:
             fake.close()
-        self.assertEqual(len(fake.request), cd.TRACKING_LENGTH)   # padded as chronyd needs
+        self.assertEqual(len(fake.requests[0]), cd.TRACKING[2])   # padded as chronyd needs
         self.assertAlmostEqual(report["frequency_ppm"], 8.4978, places=4)
         self.assertAlmostEqual(report["residual_freq_ppm"], -0.0000959, places=7)
         self.assertAlmostEqual(report["skew_ppm"], 0.0030956, places=7)
 
     def test_a_reply_it_does_not_understand_is_ignored(self):
-        fake = FakeChronyd([self.FREQUENCY, self.RESIDUAL, self.SKEW], version=5)
+        words = [self.FREQUENCY, self.RESIDUAL, self.SKEW]
+        fake = FakeChronyd(lambda command, body: tracking_reply(words), version=5)
         try:
             self.assertIsNone(cd.chronyd_tracking(fake.path))
         finally:
@@ -220,6 +249,45 @@ class ChronydSocketTests(unittest.TestCase):
                 mock.patch.object(cd, "chronyd_tracking",
                                   return_value=dict(precise, frequency_ppm=-3.0)):
             self.assertEqual(cd.parse_tracking()["skew"], "0.030 ppm")
+
+
+    def test_sources_from_the_socket(self):
+        # As on the Pi, 5 Dec 2026: two refclocks, a pool slot not yet
+        # resolved (no address), and a server.
+        sources = [sourcestats_reply("NMEA", 20, 1.37411, 14.6779),
+                   sourcestats_reply("PPS", 32, -0.0000412, 0.000913),
+                   (6, bytes(56)),
+                   sourcestats_reply("162.159.200.123", 64, -0.0239358, 0.00864333),
+                   sourcestats_reply("2001:db8::1", 8, 0.5, 0.25)]
+
+        def answer(command, body):
+            if command == cd.N_SOURCES[0]:
+                return (2, len(sources).to_bytes(4, "big"))
+            return sources[int.from_bytes(body[:4], "big")]
+        fake = FakeChronyd(answer)
+        try:
+            stats = cd.chronyd_sourcestats(fake.path)
+        finally:
+            fake.close()
+        self.assertEqual(sorted(stats), ["162.159.200.123", "2001:db8::1", "NMEA", "PPS"])
+        self.assertEqual(stats["PPS"]["samples"], 32)
+        self.assertAlmostEqual(stats["PPS"]["freq_ppm"], -0.0000412, places=9)
+        self.assertAlmostEqual(stats["162.159.200.123"]["skew_ppm"], 0.00864333, places=8)
+        self.assertEqual([len(r) for r in fake.requests], [32] + [84] * 5)
+        self.assertEqual(cd.chronyd_sourcestats("/nonexistent/chronyd.sock"), {})
+
+    def test_sources_table_uses_chronyds_precision_for_the_same_samples(self):
+        precise = {"162.159.200.123": {"samples": 32, "freq_ppm": -0.000041,
+                                       "skew_ppm": 0.00091},
+                   "162.159.200.1": {"samples": 7, "freq_ppm": 0.5, "skew_ppm": 0.1}}
+        with mock.patch.object(cd, "run", fake_run({"sourcestats": SOURCESTATS_CSV})), \
+                mock.patch.object(cd, "chronyd_sourcestats", return_value=precise):
+            stats = {s["name"]: s for s in cd.parse_sourcestats()}
+        self.assertEqual(stats["162.159.200.123"]["freq"], "-0.000041")
+        self.assertEqual(stats["162.159.200.123"]["freq_skew"], "0.00091")
+        # chronyc counted different samples (a moment later): its own figures.
+        self.assertEqual(stats["162.159.200.1"]["freq_skew"], "3.784")
+        self.assertEqual(stats["192.0.2.16"]["freq"], "+0.000")
 
 
 class TrackingTests(unittest.TestCase):
@@ -325,7 +393,8 @@ class ChronycParserTests(unittest.TestCase):
         self.assertEqual(states["NMEA"], "unusable")
 
     def test_sourcestats(self):
-        with mock.patch.object(cd, "run", fake_run({"sourcestats": SOURCESTATS_CSV})):
+        with mock.patch.object(cd, "run", fake_run({"sourcestats": SOURCESTATS_CSV})), \
+                mock.patch.object(cd, "chronyd_sourcestats", return_value={}):
             stats = cd.parse_sourcestats()
         self.assertEqual([s["span"] for s in stats], ["0", "120m", "482m"])
         self.assertEqual(stats[1]["offset"], "-7032us")

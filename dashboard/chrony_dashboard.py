@@ -341,10 +341,13 @@ TRACKING_UNKNOWN = {
 CHRONYD_SOCKET = "/run/chrony/chronyd.sock"
 CMDMON_VERSION = 6        # chrony 2.2 and later
 CMDMON_REQUEST, CMDMON_REPLY = 1, 2
-REQ_TRACKING, RPY_TRACKING = 33, 5
 CMDMON_HEADER = struct.Struct(">BBBBHHIII")      # a request's header
 CMDMON_REPLY_HEADER = struct.Struct(">BBBBHHHHHHIII")
-TRACKING_LENGTH = 104     # bytes in a tracking reply; a request must be as long
+# (request, the reply it gets, bytes in that reply). chronyd answers only a
+# request at least as long as its reply, so requests are padded to it.
+TRACKING = (33, 5, 104)
+N_SOURCES = (14, 2, 32)
+SOURCESTATS = (34, 6, 84)
 
 
 def chrony_float(word):
@@ -358,18 +361,16 @@ def chrony_float(word):
     return coefficient * math.ldexp(1.0, exponent - 25)
 
 
-def chronyd_tracking(path=None, timeout=1.0):
-    """The tracking report straight from chronyd: {"frequency_ppm",
-    "residual_freq_ppm", "skew_ppm"} at full precision, or None if chronyd
-    did not answer as expected."""
+def chronyd_ask(asks, path=None, timeout=1.0):
+    """Ask chronyd on its command socket: asks is a list of (kind, body), kind
+    one of TRACKING, N_SOURCES, SOURCESTATS. The replies' contents after their
+    headers, in order, or None if chronyd did not answer every one as expected.
+    """
     path = path or CHRONYD_SOCKET
-    sequence = int.from_bytes(os.urandom(4), "big")
-    request = CMDMON_HEADER.pack(CMDMON_VERSION, CMDMON_REQUEST, 0, 0, REQ_TRACKING, 0,
-                                 sequence, 0, 0)
-    request += bytes(TRACKING_LENGTH - len(request))
     # Our end of the conversation, next to chronyd's socket as chronyc makes it.
     mine = os.path.join(os.path.dirname(path),
                         f"dashboard.{os.getpid()}.{threading.get_ident()}.sock")
+    replies = []
     try:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(mine)
@@ -378,34 +379,88 @@ def chronyd_tracking(path=None, timeout=1.0):
                 s.bind(mine)
                 s.settimeout(timeout)
                 s.connect(path)
-                s.send(request)
-                reply = s.recv(1024)
+                for (command, answer, length), body in asks:
+                    sequence = int.from_bytes(os.urandom(4), "big")
+                    request = CMDMON_HEADER.pack(CMDMON_VERSION, CMDMON_REQUEST, 0, 0,
+                                                 command, 0, sequence, 0, 0) + body
+                    s.send(request + bytes(max(0, length - len(request))))
+                    reply = s.recv(1024)
+                    if len(reply) < length:
+                        return None
+                    (version, kind, _, _, echoed, got, status,
+                     _, _, _, seq, _, _) = CMDMON_REPLY_HEADER.unpack_from(reply)
+                    if (version, kind, echoed, got, status, seq) != (
+                            CMDMON_VERSION, CMDMON_REPLY, command, answer, 0, sequence):
+                        return None
+                    replies.append(reply[CMDMON_REPLY_HEADER.size:length])
             finally:
                 with contextlib.suppress(OSError):
                     os.unlink(mine)
     except OSError:
         return None
-    if len(reply) < TRACKING_LENGTH:
+    return replies
+
+
+def chronyd_tracking(path=None, timeout=1.0):
+    """The tracking report straight from chronyd: {"frequency_ppm",
+    "residual_freq_ppm", "skew_ppm"} at full precision, or None if chronyd
+    did not answer as expected."""
+    replies = chronyd_ask([(TRACKING, b"")], path, timeout)
+    if not replies:
         return None
-    (version, kind, _, _, command, answer, status,
-     _, _, _, seq, _, _) = CMDMON_REPLY_HEADER.unpack_from(reply)
-    if (version, kind, command, answer, status, seq) != (
-            CMDMON_VERSION, CMDMON_REPLY, REQ_TRACKING, RPY_TRACKING, 0, sequence):
-        return None
-    # After the header: reference id, address, stratum, leap, reference time
-    # (40 bytes), then nine numbers, of which these three are the 4th to 6th.
-    frequency, residual, skew = (chrony_float(w) for w in
-                                 struct.unpack_from(">3I", reply, CMDMON_REPLY_HEADER.size + 52))
+    # Reference id, address, stratum, leap, reference time (40 bytes), then
+    # nine numbers, of which these three are the 4th to 6th.
+    frequency, residual, skew = (chrony_float(w)
+                                 for w in struct.unpack_from(">3I", replies[0], 52))
     return {"frequency_ppm": frequency, "residual_freq_ppm": residual, "skew_ppm": skew}
 
 
-def ppm_words(value, signed=False):
+def chronyd_source_name(ref_id, family, address):
+    """A source's name as chronyc -n shows it: its address, or a reference
+    clock's refid (PPS, NMEA). None for a source with no address yet."""
+    if family == 1:
+        return str(ipaddress.IPv4Address(address[:4]))
+    if family == 2:
+        return str(ipaddress.IPv6Address(address))
+    if family == 0 and ref_id:
+        return ref_id.to_bytes(4, "big").rstrip(b"\0").decode("ascii", "replace")
+    return None
+
+
+def chronyd_sourcestats(path=None, timeout=1.0):
+    """Each source's frequency and skew straight from chronyd, at full
+    precision: {name: {"samples", "freq_ppm", "skew_ppm"}}, or {} if chronyd
+    did not answer as expected."""
+    replies = chronyd_ask([(N_SOURCES, b"")], path, timeout)
+    if not replies:
+        return {}
+    count = min(struct.unpack_from(">I", replies[0])[0], 64)
+    replies = chronyd_ask([(SOURCESTATS, struct.pack(">I", i)) for i in range(count)],
+                          path, timeout)
+    stats = {}
+    for reply in replies or ():
+        ref_id, = struct.unpack_from(">I", reply)
+        family, = struct.unpack_from(">H", reply, 20)
+        name = chronyd_source_name(ref_id, family, reply[4:20])
+        samples, = struct.unpack_from(">I", reply, 24)
+        _, freq, skew = (chrony_float(w) for w in struct.unpack_from(">3I", reply, 36))
+        if name:
+            stats[name] = {"samples": samples, "freq_ppm": freq, "skew_ppm": skew}
+    return stats
+
+
+def ppm_figure(value, signed=False):
     """A frequency in ppm with the 3 decimals chronyc shows, or more for a
-    small one to keep two significant figures: 0.0031 ppm, -0.000096 ppm."""
+    small one to keep two significant figures: 0.0031, -0.000096."""
     decimals = 3
     if value:
         decimals = max(3, min(9, 1 - math.floor(math.log10(abs(value)))))
-    return f"{value:{'+' if signed else ''}.{decimals}f} ppm"
+    return f"{value:{'+' if signed else ''}.{decimals}f}"
+
+
+def ppm_words(value, signed=False):
+    """ppm_figure with its unit: 0.0031 ppm."""
+    return ppm_figure(value, signed) + " ppm"
 
 
 def parse_tracking():
@@ -541,18 +596,27 @@ def parse_sourcestats():
     # CSV columns: name, np, nr, span (s), frequency (ppm), freq skew (ppm),
     # offset (s), std dev (s).
     stats = []
-    for row in run_csv(["chronyc", "-n", "-c", "sourcestats"]):
+    rows = run_csv(["chronyc", "-n", "-c", "sourcestats"])
+    precise = chronyd_sourcestats() if rows else {}
+    for row in rows:
         if len(row) < 8:
             continue
         freq = safe_float(row[4])
         skew = safe_float(row[5])
+        freq_text = f"{freq:+.3f}" if freq is not None else "—"
+        skew_text = f"{skew:.3f}" if skew is not None else "—"
+        # chronyd's own figures, when they are for the same samples as chronyc's.
+        exact = precise.get(row[0])
+        if exact and str(exact["samples"]) == row[1]:
+            freq_text = ppm_figure(exact["freq_ppm"], signed=True)
+            skew_text = ppm_figure(exact["skew_ppm"])
         stats.append({
             "name":      row[0],
             "np":        row[1],
             "nr":        row[2],
             "span":      fmt_interval(row[3]),
-            "freq":      f"{freq:+.3f}" if freq is not None else "—",
-            "freq_skew": f"{skew:.3f}" if skew is not None else "—",
+            "freq":      freq_text,
+            "freq_skew": skew_text,
             "offset":    fmt_seconds(safe_float(row[6])),
             "std_dev":   fmt_seconds(safe_float(row[7]), signed=False),
             "std_dev_s": safe_float(row[7]),
