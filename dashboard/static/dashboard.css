@@ -31,6 +31,9 @@
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
   --radius: 8px;
+  /* The AveyLabs wordmark's own colours, as on aveylabs.com. */
+  --brand-ink: #0f1b2d;
+  --brand-bar: #2563eb;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -54,6 +57,8 @@
     --series-3: #199e70;
     --grid: rgba(141, 151, 165, 0.2);
     --shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    --brand-ink: #ffffff;
+    --brand-bar: #7fd4ff;
   }
 }
 :root[data-theme="dark"] {
@@ -77,6 +82,8 @@
   --series-3: #199e70;
   --grid: rgba(141, 151, 165, 0.2);
   --shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  --brand-ink: #ffffff;
+  --brand-bar: #7fd4ff;
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -114,20 +121,19 @@ header {
   align-items: center;
 }
 
+/* The AveyLabs wordmark, a link to aveylabs.com. */
 .brand-mark {
-  width: 40px; height: 40px;
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--accent);
   display: flex;
   align-items: center;
-  justify-content: center;
   flex-shrink: 0;
+  padding-right: 1.25rem;
+  border-right: 1px solid var(--border);
 }
-.brand-mark svg { width: 22px; height: 22px; }
-.brand-mark svg circle,
-.brand-mark svg path { stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.brand-mark svg { display: block; height: 28px; width: auto; aspect-ratio: 360 / 75.55; }
+.brand-mark .al-bar { stroke: var(--brand-bar); }
+.brand-mark .al-line { stroke: var(--brand-ink); }
+.brand-mark .al-letters { fill: var(--brand-ink); }
+.brand-mark:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 
 .header-text {
   display: flex;
@@ -260,7 +266,8 @@ header {
     gap: 0.9rem;
     padding: 0.9rem 1rem;
   }
-  .brand-mark { grid-area: mark; }
+  .brand-mark { grid-area: mark; padding-right: 0.9rem; }
+  .brand-mark svg { height: 22px; }
   .header-text { grid-area: title; }
   .local-time-block {
     grid-area: clock;
