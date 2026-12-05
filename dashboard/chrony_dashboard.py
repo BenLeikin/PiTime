@@ -738,7 +738,9 @@ def _read_gpsd(host="127.0.0.1", port=2947, timeout=3.0):
 # How long the receiver has held a fix. gpsd does not report this, so it is
 # tracked here: get_gpsd_data() updates it on every snapshot, and a monitor
 # thread (started in main) polls every FIX_MONITOR_INTERVAL_S so the record is
-# continuous even when nobody has the page open.
+# continuous even when nobody has the page open. At startup the
+# record is picked up from the minute-by-minute history (restore_fix_since),
+# so a restart or a reboot does not start it again from zero.
 FIX_MONITOR_INTERVAL_S = 10.0
 _fix_lock = threading.Lock()
 _fix_state = {
@@ -749,6 +751,41 @@ _fix_state = {
 }
 
 
+# A gap in the history longer than this breaks the fix's record: the dashboard
+# was off long enough that the fix may have been lost and found again. A
+# restart or a reboot leaves a gap of a minute or two; a crash up to the
+# history's 10-minute flush.
+FIX_HISTORY_GAP_S = 15 * 60
+
+
+def fix_since_from_history(rows, now, max_gap=FIX_HISTORY_GAP_S):
+    """When the fix that is in the history at `now` began, from (ts, fix) rows
+    in time order: (since, exact), or None if the history ends without one.
+
+    exact is False when the fix reaches back past what the history can say
+    (its start, or a long gap), so it began earlier than `since`.
+    """
+    since, later = None, now
+    for ts, fix in reversed(rows):
+        if later - ts > max_gap:
+            break
+        if fix not in (2, 3):
+            return (since, True) if since is not None else None
+        since, later = ts, ts
+    return (since, False) if since is not None else None
+
+
+def restore_fix_since(history, now=None):
+    """Start the fix record from the history, so a restart does not reset it."""
+    now = time.time() if now is None else now
+    found = fix_since_from_history(history._rows(now - history.keep_s, ["fix"]), now)
+    if found is None:
+        return None
+    with _fix_lock:
+        _fix_state["since"], _fix_state["exact"] = found
+    return found
+
+
 def _note_fix(tpv):
     """Record one observation of gpsd (tpv=None: gpsd gave nothing)."""
     has_fix = bool(tpv) and tpv.get("mode") in (2, 3)
@@ -757,6 +794,7 @@ def _note_fix(tpv):
         first = not _fix_state["seen"]
         _fix_state["seen"] = True
         if has_fix:
+            # since may already hold the start found in the history.
             if _fix_state["since"] is None:
                 _fix_state["since"] = now
                 _fix_state["exact"] = not first
@@ -2634,6 +2672,13 @@ def main():
     SKYMAP.path = os.path.join(args.state_dir, "skymap.json")
     TRAILS.path = os.path.join(args.state_dir, "trails.json")
     load_page(tz=args.timezone, site_name=args.site_name or args.ntp_name)
+    # Before the GPS monitor's first look, which keeps this start if the fix
+    # is still there and drops it if not.
+    found = restore_fix_since(HISTORY)
+    if found:
+        log.info("GPS fix held since %s%s, from the history",
+                 "" if found[1] else "at least ",
+                 datetime.fromtimestamp(found[0], tz=UTC).strftime("%Y-%m-%d %H:%M UTC"))
     threading.Thread(target=_gps_monitor, name="gps-monitor", daemon=True).start()
     threading.Thread(target=_history_recorder, name="history", daemon=True).start()
     threading.Thread(target=_pps_poller, name="pps", daemon=True).start()

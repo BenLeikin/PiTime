@@ -1112,6 +1112,44 @@ class GpsdPollTests(unittest.TestCase):
             self.assertEqual(cd._note_fix({"mode": 3})["fix_since"], 1020.0)
             self.assertIsNone(cd._note_fix(None)["fix_since"])  # gpsd down
 
+    def test_fix_start_found_in_the_history(self):
+        minutes = [(1000 + 60 * i, fix) for i, fix in enumerate([3, 3, 0, 2, 3, 3, 3])]
+        now = minutes[-1][0] + 30
+        # Seen to begin: the first fix after the loss, to the minute.
+        self.assertEqual(cd.fix_since_from_history(minutes, now), (1180, True))
+        # gpsd silent (None) counts as a break, as it does live.
+        self.assertEqual(cd.fix_since_from_history(
+            [(t, None if f == 0 else f) for t, f in minutes], now), (1180, True))
+        # A fix for all the history knows: began at least that long ago.
+        unbroken = [(1000 + 60 * i, 3) for i in range(10)]
+        self.assertEqual(cd.fix_since_from_history(unbroken, 1600), (1000, False))
+        # A short gap (a restart) is bridged; a long one ends the record.
+        restarted = unbroken[:5] + [(t + 120, f) for t, f in unbroken[5:]]
+        self.assertEqual(cd.fix_since_from_history(restarted, 1720), (1000, False))
+        down = unbroken[:5] + [(t + 3600, f) for t, f in unbroken[5:]]
+        self.assertEqual(cd.fix_since_from_history(down, 5200), (4900, False))
+        # No fix at the end, no history, or history too old: nothing to say.
+        self.assertIsNone(cd.fix_since_from_history(minutes[:3], 1200))
+        self.assertIsNone(cd.fix_since_from_history([], 1000))
+        self.assertIsNone(cd.fix_since_from_history(unbroken, 1540 + 3600))
+
+    def test_a_restart_keeps_the_fix_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            history = cd.HistoryStore(path=os.path.join(d, "history.sqlite3"))
+            start = int(time.time()) - 600   # recent: older rows are pruned on writing
+            for i, fix in enumerate([3, 0, 3, 3, 3]):
+                history.add({"fix": fix}, ts=start + 60 * i)
+            history.flush()
+            now = start + 300
+            self.assertEqual(cd.restore_fix_since(history, now=now), (start + 120, True))
+            with mock.patch.object(cd.time, "time", return_value=now + 10):
+                kept = cd._note_fix({"mode": 3})
+            self.assertEqual((kept["fix_since"], kept["fix_since_exact"]), (start + 120, True))
+            # If the fix is gone by the first look, the old start goes with it.
+            cd.restore_fix_since(history, now=now)
+            with mock.patch.object(cd.time, "time", return_value=now + 20):
+                self.assertIsNone(cd._note_fix({"mode": 1})["fix_since"])
+
 
 class VisitorTests(unittest.TestCase):
     def setUp(self):

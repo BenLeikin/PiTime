@@ -3137,7 +3137,7 @@ const GLOSSARY = {
   'PDOP': 'Position Dilution of Precision. Combines horizontal and vertical geometry. Lower means the satellites are well-distributed for an accurate 3D fix. Green up to 3, yellow up to 6, red above.',
   'Position': 'Where the antenna is, as the GPS works it out (latitude, longitude). Shown only to viewers on the local network, so the public page gives away no more than the part of the world the server is in.',
   'Altitude': 'Height above mean sea level as the GPS reports it. Less accurate than the horizontal position because of the satellites\' geometry.',
-  'Fix held for': 'How long the receiver has held a fix without a break, as tracked by this dashboard (checked every 10 seconds). A leading ">" means the fix was already there when the dashboard started, so the true figure is longer.',
+  'Fix held for': 'How long the receiver has held a fix without a break, as tracked by this dashboard (checked every 10 seconds, and picked up from its history after a restart). A leading ">" means the fix goes back further than the dashboard\'s record, so the true figure is longer.',
 
   // Offset / Stratum / Frequency
   'NTP stratum': 'Stratum number assigned to packets your server sends out. Lower means closer to the time source. 1 is the lowest a server can advertise. Green at 1 (on GPS), yellow at 2 or 3 (on internet time), red otherwise.',
